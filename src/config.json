@@ -1,0 +1,48 @@
+{
+  "//": "Tiny Voice in a 3x4 gf180mcu block with two 512 x 8 SRAM macros.",
+  "PL_TARGET_DENSITY_PCT": 60,
+  "CLOCK_PERIOD": 61,
+  "CLOCK_PORT": "clk",
+  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
+  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
+  "RUN_LINTER": 1,
+  "LINTER_INCLUDE_PDK_MODELS": 1,
+  "VERILOG_INCLUDE_DIRS": ["dir::."],
+  "EXTRA_VERILOG_MODELS": ["dir::sram_blackbox.v"],
+
+  "//": "The macros sit side by side at the bottom, turned so that their signal pins face the logic above.",
+  "MACROS": {
+    "gf180mcu_fd_ip_sram__sram512x8m8wm1": {
+      "gds": ["pdk_dir::libs.ref/gf180mcu_fd_ip_sram/gds/gf180mcu_fd_ip_sram__sram512x8m8wm1.gds"],
+      "lef": ["pdk_dir::libs.ref/gf180mcu_fd_ip_sram/lef/gf180mcu_fd_ip_sram__sram512x8m8wm1.lef"],
+      "lib": {
+        "*_tt_025C_3v30": ["pdk_dir::libs.ref/gf180mcu_fd_ip_sram/lib/gf180mcu_fd_ip_sram__sram512x8m8wm1__tt_025C_3v30.lib"],
+        "*_ss_125C_3v00": ["pdk_dir::libs.ref/gf180mcu_fd_ip_sram/lib/gf180mcu_fd_ip_sram__sram512x8m8wm1__ss_125C_3v00.lib"],
+        "*_ff_n40C_3v60": ["pdk_dir::libs.ref/gf180mcu_fd_ip_sram/lib/gf180mcu_fd_ip_sram__sram512x8m8wm1__ff_n40C_3v60.lib"]
+      },
+      "instances": {
+        "ram.ram0": {"location": [40, 20], "orientation": "FS"},
+        "ram.ram1": {"location": [560, 20], "orientation": "FS"}
+      }
+    }
+  },
+  "PDN_MACRO_CONNECTIONS": ["ram.ram0 VPWR VGND VDD VSS", "ram.ram1 VPWR VGND VDD VSS"],
+  "PDN_CFG": "dir::pdn_cfg.tcl",
+
+  "RUN_KLAYOUT_XOR": 0,
+  "RUN_KLAYOUT_DRC": 0,
+  "DESIGN_REPAIR_BUFFER_OUTPUT_PORTS": 0,
+  "TOP_MARGIN_MULT": 1,
+  "BOTTOM_MARGIN_MULT": 1,
+  "LEFT_MARGIN_MULT": 6,
+  "RIGHT_MARGIN_MULT": 6,
+  "FP_SIZING": "absolute",
+  "GRT_ALLOW_CONGESTION": 1,
+  "FP_IO_HLENGTH": 2,
+  "FP_IO_VLENGTH": 2,
+  "FP_PDN_VPITCH": 38.87,
+  "RUN_CTS": 1,
+  "FP_PDN_MULTILAYER": 0,
+  "MAGIC_DEF_LABELS": 0,
+  "MAGIC_WRITE_LEF_PINONLY": 1
+}

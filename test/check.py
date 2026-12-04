@@ -1,0 +1,58 @@
+"""check.py WEIGHTS.npz [frames]   Runs the RTL on a test clip and compares
+every band level, layer output, score and LED state with the reference model.
+Run from test/ with iverilog on the PATH.   check.py --random makes weights."""
+import os, subprocess, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import numpy as np
+from tv import frontend, hw
+
+here = os.path.dirname(os.path.abspath(__file__))
+frames = int(sys.argv[2]) if len(sys.argv) > 2 else 50
+if sys.argv[1] == "--random":
+    rng = np.random.default_rng(3)
+    spec = [(64, 16, 3, 1), (64, 64, 3, 2), (64, 64, 3, 1), (64, 64, 3, 2), (64, 64, 3, 2), (9, 64, 1, 1)]
+    layers = [(rng.integers(-24, 25, (co, ci, k)).astype(np.int8), rng.integers(-3000, 3000, co).astype(np.int16), s, 1) for co, ci, k, s in spec]
+else:
+    layers = hw.load_layers(sys.argv[1])
+open(os.path.join(here, "..", "src", "net_params.vh"), "w").write(hw.params_vh(layers))
+open(os.path.join(here, "flash.hex"), "w").write("\n".join("%02x" % v for v in hw.flash_image(layers)) + "\n")
+
+# the clip: speech from the test set, several clips one after the other, loud
+d = np.load(os.path.join(here, "..", "data", "cache", "audio_test.npz"))
+pick = [int(np.flatnonzero(d["label"] == c)[3]) for c in (2, 8, 4, 7, 5, 3, 6)]
+audio = np.concatenate([d["audio"][i].astype(np.int64) * 4 for i in pick]).clip(-32768, 32767)
+ns = frames * 320 - 1
+x = audio[:ns]
+open(os.path.join(here, "samples.hex"), "w").write("\n".join("%04x" % (int(v) & 0xFFFF) for v in x) + "\n")
+
+# the reference: the chip sees one zero sample first
+feats = frontend.features_ref([0] + [int(v) for v in x])
+ref = hw.Stream(layers)
+exp = []
+for fr in feats:
+    exp += ["F %d %d" % (k, v) for k, v in enumerate(fr)]
+    n0 = len(ref.log)
+    ref.frame(fr)
+    for item in ref.log[n0:]:
+        if item[0] == "L":
+            exp += ["L %d %d %d" % (item[1], o, v) for o, v in enumerate(item[2])]
+        else:
+            exp += ["S " + " ".join(str(v) for v in item[1]), "D %d" % item[3]]
+
+gl = os.environ.get("GATES") == "yes"
+src = ["../src/tt_um_pettit_tiny_voice.v", "../src/tv_frontend.v", "../src/tv_flash.v", "../src/tv_engine.v", "../src/tv_ram.v"]
+cmd = ["iverilog", "-g2012", "-o", "sim.vvp", "-I", "../src", "-DTV_BEHAVIORAL_RAM", "-Ptb.NS=%d" % ns] + src + ["tb.v"]
+subprocess.check_call(cmd, cwd=here)
+subprocess.check_call(["vvp", "-n", "sim.vvp"], cwd=here, stdout=subprocess.DEVNULL)
+got = open(os.path.join(here, "trace.txt")).read().split("\n")[:-1]
+kinds = {k: sum(1 for l in exp if l[0] == k) for k in "FLSD"}
+bad = next((i for i, (a, b) in enumerate(zip(got, exp)) if a != b), None)
+if bad is None and len(got) == len(exp):
+    print("the same: %d lines (%d band levels, %d layer outputs, %d score updates) over %d frames" % (len(exp), kinds["F"], kinds["L"], kinds["S"], len(feats)))
+    print("LEDs over time:", " ".join(l[2:] for l in exp if l[0] == "D"))
+else:
+    print("DIFFERENT: %d lines from the RTL, %d expected; first difference at line %s" % (len(got), len(exp), bad))
+    if bad is not None:
+        for i in range(max(0, bad - 2), min(len(exp), bad + 3)):
+            print("  %6d  rtl %-30s ref %s" % (i, got[i] if i < len(got) else "-", exp[i]))
+    sys.exit(1)

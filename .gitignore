@@ -2,3 +2,11 @@ data/
 runs/
 __pycache__/
 .DS_Store
+harden/runs/
+harden/*.log
+harden/config_merged.json
+test/sim.vvp
+test/trace.txt
+test/samples.hex
+test/flash.hex
+test/flash.bin
