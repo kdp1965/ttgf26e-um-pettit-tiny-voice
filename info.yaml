@@ -6,7 +6,7 @@ project:
   description:  "A keyword spotter: says which of seven words it heard from an I2S microphone"
   language:     "Verilog"
   clock_hz:     16384000
-  tiles: "4x4"
+  tiles: "3x4"
   top_module:  "tt_um_pettit_tiny_voice"
   source_files:
     - "tt_um_pettit_tiny_voice.v"

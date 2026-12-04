@@ -64,7 +64,9 @@ def params_vh(layers):
         return s + "    default: %s = %d'd0;\n  endcase\nendfunction\n" % (name, width)
     t = "// Written by tv/hw.py from the trained network: do not edit.\n"
     t += "// %d layers, %d bytes of RAM, %d bytes of flash\n" % (nl, ram, flash)
+    assert ram + 144 <= 1024, "no room for the 144 bytes of filter state"
     t += "localparam TV_NL = %d;\nlocalparam [23:0] TV_THRESHOLD = 24'd%d;\n" % (nl, THRESHOLD)
+    t += "localparam [9:0] TV_FE_BASE = 10'd%d;   // the front end's filter state: 16 bands x 9 bytes\n" % ram
     t += fn("tv_cin", 7, "cin", lambda v: v - 1) + fn("tv_cout", 7, "cout", lambda v: v - 1)
     t += fn("tv_k3", 1, "k", lambda v: int(v == 3)) + fn("tv_s2", 1, "stride", lambda v: int(v == 2))
     t += fn("tv_ibase", 10, "ibase") + fn("tv_fbase", 24, "fbase")

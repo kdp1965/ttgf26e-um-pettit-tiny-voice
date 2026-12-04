@@ -10,6 +10,7 @@ module tv_flash (
     input  wire        start,
     input  wire [23:0] addr,
     input  wire        stop,
+    output wire        pre,        // `valid` will be high in the next clock
     output reg         valid,
     output reg  [7:0]  data,
     output reg         cs_n,
@@ -24,6 +25,8 @@ module tv_flash (
   reg [31:0] sh;          // the command bits, then the address and mode nibbles
   reg nib;
   reg [3:0] hi;
+
+  assign pre = (st == DATA) && !sck && nib && !stop;
 
   always @(posedge clk) begin
     valid <= 1'b0;

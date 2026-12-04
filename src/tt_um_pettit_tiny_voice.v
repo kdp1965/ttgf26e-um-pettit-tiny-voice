@@ -20,36 +20,47 @@ module tt_um_pettit_tiny_voice (
     input  wire       clk,
     input  wire       rst_n
 );
-  wire feat_we, frame_tick, f_start, f_stop, f_valid, r_we, heard;
-  wire [3:0] feat_idx;
-  wire [7:0] feat_data, f_data, r_wdata, r_rdata;
+  wire frame_tick, f_start, f_stop, f_pre, f_valid, heard;
+  wire e_req, e_we, m_req, m_we;
+  wire [7:0] f_data, e_wdata, m_wdata, r_rdata;
   wire [23:0] f_addr;
-  wire [9:0] r_addr;
+  wire [9:0] e_addr, m_addr, feat_base;
   wire [4:0] leds;
   wire mic_sck, mic_ws, cs_n, sck;
   wire [3:0] dout, doe;
   reg heard_t;
 
+  // reset through two registers: the reset pin then has a whole clock to
+  // reach every register instead of sharing its clock with the pin delay
+  reg [1:0] rst_sync;
+  always @(posedge clk) rst_sync <= {rst_sync[0], rst_n};
+  wire rst_s = rst_sync[1] & rst_n;
+
   tv_frontend fe (
-      .clk(clk), .rst_n(rst_n), .sd(ui_in[0]), .sck(mic_sck), .ws(mic_ws),
-      .feat_we(feat_we), .feat_idx(feat_idx), .feat_data(feat_data), .frame_tick(frame_tick)
+      .clk(clk), .rst_n(rst_s), .sd(ui_in[0]), .sck(mic_sck), .ws(mic_ws),
+      .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_wdata(m_wdata),
+      .m_grant(m_req & ~e_req), .m_rdata(r_rdata), .feat_base(feat_base), .frame_tick(frame_tick)
   );
   tv_engine eng (
-      .clk(clk), .rst_n(rst_n),
-      .feat_we(feat_we), .feat_idx(feat_idx), .feat_data(feat_data), .frame_tick(frame_tick),
-      .f_start(f_start), .f_addr(f_addr), .f_stop(f_stop), .f_valid(f_valid), .f_data(f_data),
-      .r_addr(r_addr), .r_we(r_we), .r_wdata(r_wdata), .r_rdata(r_rdata),
+      .clk(clk), .rst_n(rst_s),
+      .feat_base(feat_base), .frame_tick(frame_tick),
+      .f_start(f_start), .f_addr(f_addr), .f_stop(f_stop), .f_pre(f_pre), .f_valid(f_valid), .f_data(f_data),
+      .r_req(e_req), .r_addr(e_addr), .r_we(e_we), .r_wdata(e_wdata), .r_rdata(r_rdata),
       .leds(leds), .heard(heard)
   );
   tv_flash fl (
-      .clk(clk), .rst_n(rst_n), .start(f_start), .addr(f_addr), .stop(f_stop),
-      .valid(f_valid), .data(f_data), .cs_n(cs_n), .sck(sck), .dout(dout), .doe(doe),
+      .clk(clk), .rst_n(rst_s), .start(f_start), .addr(f_addr), .stop(f_stop),
+      .pre(f_pre), .valid(f_valid), .data(f_data), .cs_n(cs_n), .sck(sck), .dout(dout), .doe(doe),
       .din({uio_in[5], uio_in[4], uio_in[2], uio_in[1]})
   );
-  tv_ram ram (.clk(clk), .addr(r_addr), .we(r_we), .wdata(r_wdata), .rdata(r_rdata));
+  // the engine has the RAM whenever it asks; the front end waits
+  tv_ram ram (
+      .clk(clk), .en(e_req | m_req), .addr(e_req ? e_addr : m_addr),
+      .we(e_req ? e_we : m_we), .wdata(e_req ? e_wdata : m_wdata), .rdata(r_rdata)
+  );
 
   always @(posedge clk)
-    if (!rst_n) heard_t <= 1'b0;
+    if (!rst_s) heard_t <= 1'b0;
     else if (heard) heard_t <= ~heard_t;
 
   assign uo_out  = {heard_t, leds, mic_ws, mic_sck};

@@ -5,12 +5,14 @@
   "CLOCK_PORT": "clk",
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
   "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
+  "//": "The delay cells are very slow at the slow corner and end up inside setup-critical paths: fix hold with buffers.",
+  "EXTRA_EXCLUDED_CELLS": ["gf180mcu_fd_sc_mcu7t5v0__dly*"],
   "RUN_LINTER": 1,
   "LINTER_INCLUDE_PDK_MODELS": 1,
   "VERILOG_INCLUDE_DIRS": ["dir::."],
   "EXTRA_VERILOG_MODELS": ["dir::sram_blackbox.v"],
 
-  "//": "The macros sit side by side at the bottom, turned so that their signal pins face the logic above.",
+  "//": "The macros sit side by side in the bottom left corner, turned so that their signal pins face the logic above.",
   "MACROS": {
     "gf180mcu_fd_ip_sram__sram512x8m8wm1": {
       "gds": ["pdk_dir::libs.ref/gf180mcu_fd_ip_sram/gds/gf180mcu_fd_ip_sram__sram512x8m8wm1.gds"],
@@ -21,13 +23,16 @@
         "*_ff_n40C_3v60": ["pdk_dir::libs.ref/gf180mcu_fd_ip_sram/lib/gf180mcu_fd_ip_sram__sram512x8m8wm1__ff_n40C_3v60.lib"]
       },
       "instances": {
-        "ram.ram0": {"location": [40, 20], "orientation": "FS"},
-        "ram.ram1": {"location": [560, 20], "orientation": "FS"}
+        "ram.ram0": {"location": [12, 12], "orientation": "FS"},
+        "ram.ram1": {"location": [454, 12], "orientation": "FS"}
       }
     }
   },
   "PDN_MACRO_CONNECTIONS": ["ram.ram0 VPWR VGND VDD VSS", "ram.ram1 VPWR VGND VDD VSS"],
   "PDN_CFG": "dir::pdn_cfg.tcl",
+  "//": "The macros are in the bottom left corner, 10 um apart, so that no cells land in slivers beside them.",
+  "//": "Over them only Metal4 is free, and it carries the power stripes: keep signals off it there.",
+  "ROUTING_OBSTRUCTIONS": ["Metal4 12 12 885.86 496.88"],
 
   "RUN_KLAYOUT_XOR": 0,
   "RUN_KLAYOUT_DRC": 0,

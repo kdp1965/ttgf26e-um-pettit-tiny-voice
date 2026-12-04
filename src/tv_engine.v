@@ -3,23 +3,27 @@
 // input column computes one output column.  Per output: the bias and then
 // the weights come from the flash stream, one byte every four clocks, and
 // each weight is multiplied by an input byte read from the RAM.
+//
+// The RAM is shared with the front end.  The engine asks for it (`r_req`)
+// only in the clock before a flash byte arrives, to read, and when it writes
+// an output; the front end has every other clock.
 `default_nettype none
 
 module tv_engine (
     input  wire        clk,
     input  wire        rst_n,
-    // from the front end
-    input  wire        feat_we,
-    input  wire [3:0]  feat_idx,
-    input  wire [7:0]  feat_data,
+    // with the front end
+    output wire [9:0]  feat_base,   // where the next frame's band levels go
     input  wire        frame_tick,
     // the flash stream
     output reg         f_start,
     output reg  [23:0] f_addr,
     output reg         f_stop,
+    input  wire        f_pre,
     input  wire        f_valid,
     input  wire [7:0]  f_data,
-    // the RAM (synchronous read: r_rdata follows r_addr by one clock)
+    // the RAM (synchronous read: r_rdata follows a read by one clock and then holds)
+    output wire        r_req,
     output reg  [9:0]  r_addr,
     output reg         r_we,
     output reg  [7:0]  r_wdata,
@@ -31,7 +35,7 @@ module tv_engine (
   `include "net_params.vh"
 
   localparam S_IDLE = 4'd0, S_CHECK = 4'd1, S_START = 4'd2, S_BIAS0 = 4'd3, S_BIAS1 = 4'd4,
-             S_W = 4'd5, S_OUT = 4'd6, S_FIN = 4'd7, S_ADV = 4'd8, S_DECIDE = 4'd9;
+             S_W = 4'd5, S_OUT = 4'd6, S_FIN = 4'd7, S_ADV = 4'd8, S_DECIDE = 4'd9, S_WAIT = 4'd10;
   reg [3:0] st;
   reg [2:0] L;
   reg [6:0] o, ch;
@@ -47,6 +51,8 @@ module tv_engine (
   reg signed [23:0] bg, kw;
   reg [3:0] kwi;
   reg armed;
+  reg [7:0] w_r, a_r;                 // a weight and its input, one clock before they are added
+  reg mac;
 
   wire [2:0] Ln = L + 3'd1;
   wire last_layer = (L == TV_NL - 1);
@@ -63,21 +69,21 @@ module tv_engine (
   wire [1:0] slot = !k3 ? 2'd0 : (slot_sum >= 3'd3) ? slot_sum[1:0] - 2'd3 : slot_sum[1:0];
   wire [9:0] rd_addr = tv_ibase(L) + slot * ({3'd0, cin} + 10'd1) + {3'd0, ch};
   wire [9:0] wr_addr = tv_ibase(Ln) + wp[Ln] * ({3'd0, cout} + 10'd1) + {3'd0, pend_o};
-  wire [9:0] ft_addr = tv_ibase(3'd0) + {4'd0, wp[0], 4'd0} + {6'd0, feat_idx};
+  assign feat_base = tv_ibase(3'd0) + {4'd0, wp[0], 4'd0};
   wire wr_now = pend && ((st == S_BIAS0 && f_valid) || st == S_FIN);
 
   always @* begin
     r_we = 1'b0;
     r_wdata = pend_val;
     r_addr = rd_addr;
-    if (st == S_IDLE) begin
-      r_addr = ft_addr; r_wdata = feat_data; r_we = feat_we;
-    end else if (wr_now) begin
+    if (wr_now) begin
       r_addr = wr_addr; r_we = 1'b1;
     end
   end
 
-  wire signed [16:0] prod = $signed(f_data) * $signed({1'b0, r_rdata});
+  assign r_req = f_pre | wr_now;
+
+  wire signed [16:0] prod = $signed(w_r) * $signed({1'b0, a_r});
   wire signed [23:0] shifted = acc >>> 6;
   wire [7:0] relu = acc[23] ? 8'd0 : (|shifted[22:8]) ? 8'd255 : shifted[7:0];
   wire signed [23:0] s_new = score[0] - (score[0] >>> 2) + acc;
@@ -88,6 +94,8 @@ module tv_engine (
     f_start <= 1'b0;
     f_stop <= 1'b0;
     heard <= 1'b0;
+    mac <= 1'b0;
+    if (mac) acc <= acc + {{7{prod[16]}}, prod};
     if (!rst_n) begin
       st <= S_IDLE; L <= 3'd0; par <= 8'd0; pend <= 1'b0; leds <= 5'd0; armed <= 1'b1;
       for (i = 0; i < 8; i = i + 1) wp[i] <= 2'd0;
@@ -121,13 +129,14 @@ module tv_engine (
           st <= S_W;
         end
         S_W: if (f_valid) begin
-          acc <= acc + {{7{prod[16]}}, prod};
+          w_r <= f_data; a_r <= r_rdata; mac <= 1'b1;
           if (ch == cin) begin
             ch <= 7'd0;
-            if (tap == (k3 ? 2'd2 : 2'd0)) begin tap <= 2'd0; st <= S_OUT; end
+            if (tap == (k3 ? 2'd2 : 2'd0)) begin tap <= 2'd0; st <= S_WAIT; end
             else tap <= tap + 2'd1;
           end else ch <= ch + 7'd1;
         end
+        S_WAIT: st <= S_OUT;             // the last product is added in this clock
         S_OUT: begin
           if (last_layer) begin
             for (i = 0; i < 8; i = i + 1) score[i] <= score[i+1];

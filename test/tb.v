@@ -68,7 +68,7 @@ module tb;
   integer f, j;
   reg dec_d = 1'b0;
   always @(posedge clk) begin
-    if (dut.fe.feat_we) $fdisplay(f, "F %0d %0d", dut.fe.feat_idx, dut.fe.feat_data);
+    if (dut.fe.st == 4'd9 && dut.fe.idx == 4'd6 && dut.fe.m_req && dut.fe.m_grant) $fdisplay(f, "F %0d %0d", dut.fe.band, dut.fe.level);
     if (dut.eng.st == 4'd6)
       $fdisplay(f, "L %0d %0d %0d", dut.eng.L, dut.eng.o, (dut.eng.L == dut.eng.TV_NL - 1) ? dut.eng.acc : $signed({16'd0, dut.eng.relu}));
     if (dut.eng.st == 4'd9) begin

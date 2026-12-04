@@ -7,10 +7,15 @@
 // microphone sends its left-channel word MSB first from the second period.
 // The 16 most significant bits are kept.
 //
-// In the second half of the sample period the 16 band filters are computed
-// one after the other, four clocks each, with one multiplier.  Their state
-// (two filter values and the level sum per band) is a ring of registers that
-// turns by one band every four clocks.
+// The state of the 16 band filters lives in the shared RAM, 9 bytes a band:
+// two filter values (3 bytes each, A and B) and the level sum (3 bytes).
+// Every sample, for each band in turn: read the 9 bytes, compute, and write back the new filter value over the older of A and B
+// (`par` says which that is) and the sum.  The RAM is used in the clocks the
+// network engine leaves free, so every access waits for `m_grant`.
+//
+// The three products of a filter step are each built in four clocks, one
+// 4-bit digit of the coefficient at a time from the top (p = 16 p + a * digit),
+// which keeps the multiplier small and its path short.
 `default_nettype none
 
 module tv_frontend (
@@ -19,9 +24,14 @@ module tv_frontend (
     input  wire       sd,          // microphone data
     output wire       sck,
     output wire       ws,
-    output reg        feat_we,     // one band level of the frame that just ended
-    output reg  [3:0] feat_idx,
-    output reg  [7:0] feat_data,
+    // the RAM, as a client that may have to wait
+    output reg        m_req,
+    output reg        m_we,
+    output reg  [9:0] m_addr,
+    output reg  [7:0] m_wdata,
+    input  wire       m_grant,
+    input  wire [7:0] m_rdata,     // valid the clock after a granted read
+    input  wire [9:0] feat_base,   // where this frame's 16 levels go
     output reg        frame_tick   // all 16 levels of a frame have been written
 );
   `include "net_params.vh"
@@ -41,88 +51,127 @@ module tv_frontend (
     if (ph[3:0] == 4'd7 && slot >= 6'd1 && slot <= 6'd16) sr <= {sr[14:0], sd};
 
   // ---- the filters ----
-  wire       busy = (ph[9:6] == 4'b1000);       // ph 512..575
-  wire [3:0] band = ph[5:2];
-  wire [1:0] step = ph[1:0];
+  localparam F_IDLE = 4'd0, F_RD = 4'd1, F_MUL = 4'd2, F_ADD = 4'd3, F_LOAD = 4'd4,
+             F_M4 = 4'd6, F_M5 = 4'd7, F_M6 = 4'd8, F_WR = 4'd9, F_NEXT = 4'd10;
+  reg [1:0] pi, dg;                    // which product, which digit
+  reg [3:0] st;
+  reg [3:0] band, idx;
+  reg rd_pend;
+  reg [71:0] sv;                       // the band's 9 bytes
+  reg signed [37:0] p, sum;
+  reg signed [21:0] ynew;
+  reg [23:0] accn;
+  reg [7:0] level;
+  reg par;
+  reg [8:0] samp;
+  wire last = (samp == 9'd319);
 
-  reg signed [21:0] y1[0:15];
-  reg signed [21:0] y2[0:15];
-  reg        [24:0] acc[0:15];
-  reg signed [37:0] sum;
-  reg  [8:0] samp;
-  wire       last = (samp == 9'd319);
+  wire signed [21:0] ya = sv[21:0];
+  wire signed [21:0] yb = sv[45:24];
+  wire [23:0] acc = sv[71:48];
+  wire signed [21:0] y1 = par ? yb : ya;
+  wire signed [21:0] y2 = par ? ya : yb;
 
   wire signed [16:0] dx = x - x2;
   wire signed [21:0] d = $signed({dx, 4'b0000});
-  reg  signed [21:0] ma;
-  always @* begin
-    case (step)
-      2'd0: ma = d;
-      2'd1: ma = y1[0];
-      default: ma = y2[0];
-    endcase
-  end
-  wire signed [15:0] mb = tv_coef(band, step);
-  wire signed [37:0] prod = ma * mb;
-
-  wire signed [21:0] y = sum[35:14];
-  wire [21:0] absy = y[21] ? (~y + 22'd1) : y;
-  wire [24:0] acc_n = acc[0] + {7'd0, absy[21:4]};
+  // the operands of the product in hand, registered: F_LOAD fills them
+  reg signed [21:0] ma;
+  reg [15:0] mb;                       // shifts left one digit per step
+  wire signed [4:0] sdigit = {(dg == 2'd3) & mb[15], mb[15:12]};    // only the top digit is signed
+  wire signed [26:0] part = ma * sdigit;
+  wire signed [37:0] p_next = (p <<< 4) + part;
+  wire [21:0] absy = ynew[21] ? (~ynew + 22'd1) : ynew;
 
   // log2 in 1/8 octave steps: 8 * (position of the leading one) + the next three bits
   reg [4:0] e;
-  reg [24:0] norm;
-  reg [7:0] level;
+  reg [23:0] norm;
+  reg [7:0] lv;
   integer k;
   always @* begin
     e = 5'd0;
-    for (k = 0; k < 25; k = k + 1) if (acc_n[k]) e = k[4:0];
-    norm = acc_n << (5'd24 - e);
-    level = {e, norm[23:21]};
-    if (acc_n == 25'd0 || level < 8'd48) level = 8'd0;
-    else level = level - 8'd48;
+    for (k = 0; k < 24; k = k + 1) if (accn[k]) e = k[4:0];
+    norm = accn << (5'd23 - e);
+    lv = {e, norm[22:20]};
+    if (accn == 24'd0 || lv < 8'd48) lv = 8'd0;
+    else lv = lv - 8'd48;
   end
 
-  integer i;
+  // ---- RAM accesses ----
+  wire [9:0] base = TV_FE_BASE + {3'd0, band, 3'd0} + {6'd0, band};       // 9 bytes a band
+  wire [23:0] ynew24 = {{2{ynew[21]}}, ynew};
+  wire [23:0] acc_wr = last ? 24'd0 : accn;
+  wire [3:0] wr_n = last ? 4'd7 : 4'd6;
+  always @* begin
+    m_req = 1'b0; m_we = 1'b0; m_addr = base + {6'd0, idx}; m_wdata = 8'd0;
+    if (st == F_RD && idx < 4'd9) m_req = 1'b1;
+    if (st == F_WR && idx < wr_n) begin
+      m_req = 1'b1; m_we = 1'b1;
+      case (idx)
+        4'd0: begin m_addr = base + (par ? 10'd0 : 10'd3); m_wdata = ynew24[7:0]; end
+        4'd1: begin m_addr = base + (par ? 10'd1 : 10'd4); m_wdata = ynew24[15:8]; end
+        4'd2: begin m_addr = base + (par ? 10'd2 : 10'd5); m_wdata = ynew24[23:16]; end
+        4'd3: begin m_addr = base + 10'd6; m_wdata = acc_wr[7:0]; end
+        4'd4: begin m_addr = base + 10'd7; m_wdata = acc_wr[15:8]; end
+        4'd5: begin m_addr = base + 10'd8; m_wdata = acc_wr[23:16]; end
+        default: begin m_addr = feat_base + {6'd0, band}; m_wdata = level; end
+      endcase
+    end
+  end
+
   always @(posedge clk) begin
-    feat_we <= 1'b0;
     frame_tick <= 1'b0;
+    rd_pend <= 1'b0;
     if (!rst_n) begin
       x <= 16'sd0; x1 <= 16'sd0; x2 <= 16'sd0;
-      samp <= 9'd0;
-      // the ring is cleared by turning it with zeros going in, which needs
-      // reset to last at least 16 clocks and costs no reset logic per register
-      for (i = 0; i < 15; i = i + 1) begin
-        y1[i] <= y1[i+1]; y2[i] <= y2[i+1]; acc[i] <= acc[i+1];
-      end
-      y1[15] <= 22'sd0; y2[15] <= 22'sd0; acc[15] <= 25'd0;
+      samp <= 9'd0; par <= 1'b0; st <= F_IDLE;
     end else begin
       if (ph == {6'd17, 4'd8}) x <= sr;
-      if (busy) begin
-        case (step)
-          2'd0: sum <= prod + 38'sd8192;
-          2'd1, 2'd2: sum <= sum + prod;
-          default: begin
-            for (i = 0; i < 15; i = i + 1) begin
-              y1[i] <= y1[i+1]; y2[i] <= y2[i+1]; acc[i] <= acc[i+1];
-            end
-            y1[15] <= y;
-            y2[15] <= y1[0];
-            acc[15] <= last ? 25'd0 : acc_n;
-            if (last) begin
-              feat_we <= 1'b1;
-              feat_idx <= band;
-              feat_data <= level;
-            end
+      if (rd_pend) sv <= {m_rdata, sv[71:8]};
+      case (st)
+        F_IDLE: if (ph == {6'd18, 4'd0}) begin band <= 4'd0; idx <= 4'd0; st <= F_RD; end
+        F_RD: begin
+          if (m_req && m_grant) begin idx <= idx + 4'd1; rd_pend <= 1'b1; end
+          if (idx == 4'd9 && !rd_pend) begin
+            pi <= 2'd0; dg <= 2'd3; p <= 38'sd0; sum <= 38'sd8192; st <= F_LOAD;
           end
-        endcase
-      end
-      if (ph == 10'd576) begin
-        x2 <= x1;
-        x1 <= x;
-        samp <= last ? 9'd0 : samp + 9'd1;
-      end
-      if (ph == 10'd578 && samp == 9'd0) frame_tick <= 1'b1;   // the sample after `last`
+        end
+        F_LOAD: begin
+          ma <= (pi == 2'd0) ? d : (pi == 2'd1) ? y1 : y2;
+          mb <= tv_coef(band, pi);
+          st <= F_MUL;
+        end
+        F_MUL: begin
+          p <= p_next;
+          mb <= {mb[11:0], 4'h0};
+          dg <= dg - 2'd1;
+          if (dg == 2'd0) st <= F_ADD;
+        end
+        F_ADD: begin
+          sum <= sum + p;
+          p <= 38'sd0; dg <= 2'd3; pi <= pi + 2'd1;
+          st <= (pi == 2'd2) ? F_M4 : F_LOAD;
+        end
+        F_M4: begin ynew <= sum[35:14]; st <= F_M5; end
+        F_M5: begin accn <= acc + {6'd0, absy[21:4]}; st <= F_M6; end
+        F_M6: begin level <= lv; idx <= 4'd0; st <= F_WR; end
+        F_WR: begin
+          if (m_req && m_grant) idx <= idx + 4'd1;
+          if (idx == wr_n) st <= F_NEXT;
+        end
+        F_NEXT: begin
+          idx <= 4'd0;
+          if (band == 4'd15) begin
+            st <= F_IDLE;
+            x2 <= x1; x1 <= x; par <= ~par;
+            samp <= last ? 9'd0 : samp + 9'd1;
+            frame_tick <= last;
+          end else begin
+            band <= band + 4'd1;
+            st <= F_RD;
+          end
+        end
+        default: st <= F_IDLE;
+      endcase
     end
   end
 endmodule
