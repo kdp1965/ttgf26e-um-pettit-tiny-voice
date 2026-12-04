@@ -1,0 +1,59 @@
+# Tiny Voice
+
+A keyword spotter small enough to become a Tiny Tapeout design: an I2S microphone in, and
+one output per colour word out. It listens for **red, green, blue, yellow, white, on, off**.
+
+This directory is the Python side: the data, the audio front end, the network and its
+training. Everything the chip will compute is integer arithmetic here already, so the RTL
+can be checked against it bit for bit.
+
+## The pipeline
+
+1. **Front end** (`tv/frontend.py`): 16 kHz signed 16-bit samples go through 16 two-pole
+   band-pass filters (centres 200 Hz to 6 kHz, mel-spaced). Every 20 ms the summed magnitude
+   of each band is turned into a logarithmic level, 0 to 255 in 1/8 octave steps. Result:
+   16 bytes, 50 times a second.
+2. **Network** (`tv/model.py`): 1-D convolutions over time with ReLU, then a linear layer that
+   gives 9 scores per output column (silence, unknown, and the 7 words). Weights are signed
+   8-bit, activations unsigned 8-bit, biases signed 16-bit, and the only scaling is a shift
+   right by 6.
+3. **Decision**: the scores are summed over the columns of the last second and the largest
+   wins.
+
+`frontend.features_ref` and `model.infer_int` are the plain integer forms to write the RTL
+from. Training reports accuracy from `infer_int`, and checks that it gives exactly the same
+scores as the trained graph.
+
+## Data
+
+| Source | Used for |
+|---|---|
+| Google Speech Commands v0.02 | "on", "off", 33 other words for the unknown class, background noise |
+| Multilingual Spoken Words Corpus, English | the five colours, "off", about 130 other words for the unknown class (many chosen to sound like the keywords: "right", "wait", "clean", "hello", "one", ...) |
+
+"on" is in Speech Commands only (the other corpus has no words under three letters) and the
+colours are in the spoken words corpus only. Both corpora supply unknown words, so the network
+cannot tell the classes apart by the recording style alone, but it has never heard "on" and
+"red" from the same microphone. Recordings through the real microphone are the missing piece.
+
+No speaker is in more than one of the train, dev and test splits. Each training clip is used
+8 times with a different time shift, level, background noise and noise floor; "noisy" test
+sets get the same treatment, "clean" ones only a level and a small shift.
+
+## Running it
+
+```
+python3 -m venv ~/venvs/tinyvoice && ~/venvs/tinyvoice/bin/pip install torch numpy scipy soundfile
+
+# data (about 40 GB is downloaded, 5 GB is kept)
+mkdir -p data/speech_commands data/mswc_splits
+curl -sL http://download.tensorflow.org/data/speech_commands_v0.02.tar.gz | tar -xzf - -C data/speech_commands
+curl -sL https://storage.googleapis.com/public-datasets-mswc/splits/en.tar.gz | tar -xzf - -C data/mswc_splits
+curl -sL https://storage.googleapis.com/public-datasets-mswc/audio/en.tar.gz | python tools/mswc_extract.py data/mswc
+
+python -m tv.frontend          # the front end's self-check
+python -m tv.data index
+python -m tv.data audio
+python -m tv.data features
+python train.py --arch strided # -> runs/strided/weights.npz, report.json
+```
