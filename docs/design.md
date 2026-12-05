@@ -605,6 +605,18 @@ How the logic got to this size: the filter state moved from 1,104 registers into
 the filter multiplier became digit-serial, and the hold fixer was stopped from using the slow
 delay cells, which had been landing in setup-critical paths.
 
+### Chip art
+
+Calvin is on the chip, in Metal4, in the upper left of the block above the SRAM: 60 x 73
+pixels of 0.5 um, 30 x 36.5 um, the widest that fits between two pairs of the power stripes
+that share that layer. Under him the ten rows of cells are cut out of the floorplan (no
+cells, filler or Metal1 rails), the router is kept off all four layers and dummy fill is
+excluded, so he lies on bare oxide. The picture is only in the GDS, not in the netlist.
+`make -C harden art` rebuilds the cell from `art/calvin.png`; the flow steps are in
+`harden/librelane_plugin_tiny_voice_art.py`.
+
+![Calvin in Metal4, from the final GDS (Metal4 bright, the layers below dim)](calvin.png)
+
 ## Limits and open items
 
 - **Recognition rate.** About three words in four at a natural pace, from public recordings

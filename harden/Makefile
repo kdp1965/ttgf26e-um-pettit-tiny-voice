@@ -13,7 +13,8 @@ TAG ?= $(shell date +%Y%m%d-%H%M%S)
 TO ?=
 OVERLAY ?=
 CONF = $(if $(OVERLAY),--overlay=$(OVERLAY),)
-FLOW = librelane --pdk-root $(PDK_ROOT) --pdk gf180mcuD --hide-progress-bar --run-tag $(TAG)
+# (this directory is on the Python path for the chip art's plugin, librelane_plugin_tiny_voice_art.py)
+FLOW = PYTHONPATH=$(CURDIR) librelane --pdk-root $(PDK_ROOT) --pdk gf180mcuD --hide-progress-bar --run-tag $(TAG)
 
 ifeq ($(IN_NIX_SHELL),)
 NIX_RUN = nix-shell $(LIBRELANE)/shell.nix --run
@@ -48,3 +49,11 @@ promote:
 	cp $(RUN)/final/pnl/$(TOP).pnl.v ../local_build/pnl/
 
 .PHONY: promote
+
+# Calvin (art/calvin.png, one pixel per 0.5 um of Metal4) at his place in the
+# upper left of the block, and the keep-out cut under him: macros/CALVIN/.
+# The keep-out is ten rows by 55 sites, on the row and site grid, between
+# the power stripes at x = 140.39 and 174.36.
+art:
+	$(NIX_RUN) "cd .. && python3 tools/chip_art.py --image art/calvin.png --origin 142.64 659.91 --keepout 142.24 658.56 173.04 697.76 --out macros/CALVIN"
+.PHONY: art

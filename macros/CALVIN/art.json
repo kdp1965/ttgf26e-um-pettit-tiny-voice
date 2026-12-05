@@ -1,0 +1,32 @@
+{
+  "//": "tools/chip_art.py wrote this (make art); paths are relative to this file",
+  "gds": "tt_um_pettit_calvin.gds",
+  "cell": "tt_um_pettit_calvin",
+  "lef": "tt_um_pettit_calvin.lef",
+  "image": "art/calvin.png",
+  "origin": [
+    142.64,
+    659.91
+  ],
+  "box": [
+    142.64,
+    659.91,
+    172.64,
+    696.41
+  ],
+  "keepout": [
+    142.24,
+    658.56,
+    173.04,
+    697.76
+  ],
+  "pixel": 0.5,
+  "pixels": [
+    60,
+    73
+  ],
+  "metal_pixels": 2772,
+  "rectangles": 394,
+  "merged_polygons": 22,
+  "metal_area_um2": 693.0
+}
