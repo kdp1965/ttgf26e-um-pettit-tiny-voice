@@ -1,0 +1,31 @@
+
+
+ +-------------+              +-----------------+            +-----------------+            +-------------+
+ |             |  SCK 1 MHz   |                 |            |                 |            |             |
+ |             |<-------------+    Front end    |            |     Network     |            |  Decision   |
+ |     I2S     |  WS 16 kHz   | 16 band filters |  16 bytes  |     engine      |   scores   | threshold,  | uo_out
+ | microphone  |<-------------+   log levels    +----------->|  5 layers x 64  +----------->| LED action  +------>
+ |             |      SD      |                 | per 20 ms  |                 | per 160 ms |             |
+ |             +------------->|                 |            |                 |            |             |
+ |        {py} |              |            {pb} |            |            {pb} |            |        {pb} |
+ +-------------+              +-----------------+            +-------------+---+            +-------------+
+                                       ^                          ^        |  uio: QSPI
+                                       |                          |        +-------------------------+
+                                       |                          |                                  |
+                                       v                          v                                  v
+                              +------------------------------------------------+        +------------------------+
+                              |       1 KB RAM: two 512 x 8 SRAM macros        |        |      QSPI flash:       |
+                              |    column history 880 B, filter state 144 B    |        | header, 53 KB weights  |
+                              |                                                |        |                        |
+                              |                                           {pr} |        |                   {py} |
+                              +------------------------------------------------+        +------------------------+
+
+
+
+{:pb blend cC0C0FF cE0E0FF text cBLK line cBLK border cBLK border-width 0}
+{:py blend cE0E090 cFFFFB0 stroke 0 text cBLK line cBLK}
+{:pr blend cFFC0C0 cFFE8E8 stroke 0 text cBLK line cBLK}
+{:pw blend cE8E8E8 cF8F8F8 stroke 0 text cBLK line cBLK}
+{:pt blend cE2C49C cFADCB4 stroke 0 text cBLK}
+{:pg blend cB8E8C0 cDCF8E0 stroke 0 text cBLK line cBLK}
+{:FILE theme light font-size 12 scale 1.0}

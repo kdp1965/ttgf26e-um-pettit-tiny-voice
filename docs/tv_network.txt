@@ -1,0 +1,27 @@
+
+
+ +---------------+    +---------------+    +---------------+    +---------------+    +---------------+    +---------------+
+ |               |    |    Layer 2    |    |               |    |    Layer 4    |    |    Layer 5    |    |               |
+ |    Layer 1    |    |   64 -> 64    |    |    Layer 3    |    |   64 -> 64    |    |   64 -> 64    |    |    Linear     |
+ |   16 -> 64    +--->|   stride 2    +--->|   64 -> 64    +--->|   stride 2    +--->|   stride 2    +--->| 64 -> classes |
+ |               |    |               |    |               |    |               |    |               |    |               |
+ |          {pb} |    |          {pb} |    |          {pb} |    |          {pb} |    |          {pb} |    |          {pb} |
+ +---------------+    +---------------+    +---------------+    +---------------+    +---------------+    +-------------+-+
+     50 per s             25 per s             25 per s            12.5 per s           6.25 per s           6.25 per s |
+                                                                                                                        |
+                                                                                                                        |
+                                                                                                                        v
+ Every layer keeps its last three input columns in the RAM                                        +--------------------------+
+ and reads its weights, one byte per four clocks, from the flash.                                 |      Running scores      |
+                                                                                                  |      one per class       |
+                                                                                                  |                     {pg} |
+                                                                                                  +--------------------------+
+
+
+{:pb blend cC0C0FF cE0E0FF text cBLK line cBLK border cBLK border-width 0}
+{:py blend cE0E090 cFFFFB0 stroke 0 text cBLK line cBLK}
+{:pr blend cFFC0C0 cFFE8E8 stroke 0 text cBLK line cBLK}
+{:pw blend cE8E8E8 cF8F8F8 stroke 0 text cBLK line cBLK}
+{:pt blend cE2C49C cFADCB4 stroke 0 text cBLK}
+{:pg blend cB8E8C0 cDCF8E0 stroke 0 text cBLK line cBLK}
+{:FILE theme light font-size 12 scale 1.0}

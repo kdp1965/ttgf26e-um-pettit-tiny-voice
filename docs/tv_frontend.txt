@@ -1,0 +1,30 @@
+
+
+ +------------+        +-----------------+        +--------------------+        +------------------+        +------------------+
+ |            |        |                 |        |    Band filter     |        |                  |        |    Log level     |
+ |    I2S     |   x    |   Difference    |   d    |   two poles, Q14   |   y    |    Level sum     |  acc   | 1/8 octave steps |
+ |  receiver  +------->|  x[n] - x[n-2]  +------->|    coefficients    +------->|  of magnitudes   +------->|     0 to 255     |
+ |            |        |                 |        |                    |        |                  |        |                  |
+ |       {pw} |        |            {pb} |        |               {pb} |        |             {pb} |        |             {pb} |
+ +------------+        +-----------------+        +--------------------+        +------------------+        +---------+--------+
+                                                             ^                            ^                           |
+                                                             |                            |                           |
+                                                             |                            |                           |
+ Per 16 kHz sample: the 16 bands in turn,                    |                            |                           |
+ one multiplier, 4 bits of the                               v                            v                           v
+ coefficient per clock.                           +------------------------------------------------+        +------------------+
+                                                  |          Shared RAM: 9 bytes per band          |        |   Shared RAM:    |
+ Per 320 samples: one level per band.             |  two filter values and the sum, 3 bytes each   |        |  16 level bytes  |
+                                                  |                                                |        |                  |
+                                                  |                                           {pr} |        |             {pr} |
+                                                  +------------------------------------------------+        +------------------+
+
+
+
+{:pb blend cC0C0FF cE0E0FF text cBLK line cBLK border cBLK border-width 0}
+{:py blend cE0E090 cFFFFB0 stroke 0 text cBLK line cBLK}
+{:pr blend cFFC0C0 cFFE8E8 stroke 0 text cBLK line cBLK}
+{:pw blend cE8E8E8 cF8F8F8 stroke 0 text cBLK line cBLK}
+{:pt blend cE2C49C cFADCB4 stroke 0 text cBLK}
+{:pg blend cB8E8C0 cDCF8E0 stroke 0 text cBLK line cBLK}
+{:FILE theme light font-size 12 scale 1.0}

@@ -1,0 +1,28 @@
+
+
+ +-------------------+        +-------------------+        +---------------------+        +------------------------------------+
+ | Speech Commands,  |        | 3 second windows: |        |                     |        |  Training: float with batch norm,  |
+ |   Spoken Words    |        |   1 to 3 words,   |        |  Integer front end  |        |     fold, then integer weights     |
+ |      Corpus       +------->|   noise, level    +------->|     frontend.py     +------->|          train_stream.py           |
+ |                   |        |                   |        |                     |        |                                    |
+ |              {py} |        |              {pw} |        |                {pb} |        |                               {pb} |
+ +-------------------+        +-------------------+        +---------------------+        +------------------+-----------------+
+                                                                                                             |
+                                                                                                             |
+                                                                                                             |
+                                                                                                             v
+ +---------------------------------+        +------------------------------------+        +------------------------------------+
+ |    RTL in simulation: every     |        |     hw.py: flash image and the     |        |   weights.npz and the threshold    |
+ |      value equal, check.py      |<-------+    reference model of the chip     |<-------+                                    |
+ |                            {pg} |        |                               {pb} |        |                               {pt} |
+ +---------------------------------+        +------------------------------------+        +------------------------------------+
+
+
+
+{:pb blend cC0C0FF cE0E0FF text cBLK line cBLK border cBLK border-width 0}
+{:py blend cE0E090 cFFFFB0 stroke 0 text cBLK line cBLK}
+{:pr blend cFFC0C0 cFFE8E8 stroke 0 text cBLK line cBLK}
+{:pw blend cE8E8E8 cF8F8F8 stroke 0 text cBLK line cBLK}
+{:pt blend cE2C49C cFADCB4 stroke 0 text cBLK}
+{:pg blend cB8E8C0 cDCF8E0 stroke 0 text cBLK line cBLK}
+{:FILE theme light font-size 12 scale 1.0}

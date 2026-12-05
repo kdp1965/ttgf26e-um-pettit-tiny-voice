@@ -7,7 +7,15 @@ it heard out. With the weights here it listens for **red, green, blue, yellow, w
 off**; the word set, the threshold and what each word does to the LEDs all live in an
 external flash with the weights.
 
-- [Read the documentation for the project](docs/info.md)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/tv_system_dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/tv_system.png">
+  <img alt="System block diagram" src="docs/tv_system.png" width="820">
+</picture>
+
+- [Datasheet page](docs/info.md): what it does, how to test it, what to connect
+- [Design notes](docs/design.md): the front end, the network engine, the memory map, the flash
+  image, training, verification and the physical design, with block diagrams
 
 The repository holds both halves: the Python side (the data, the audio front end, the
 network and its training, in `tv/`, `train.py` and `train_stream.py`) and the chip (`src/`,

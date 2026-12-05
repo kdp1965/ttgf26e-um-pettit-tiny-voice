@@ -5,6 +5,8 @@ set of words it heard, by lighting LEDs or by putting the word's class number on
 With the weights in this repository the words are **red, green, blue, yellow, white, on** and
 **off**: a colour turns its LED on, "on" lights all five, "off" turns them all off.
 
+![Block diagram](tv_system.png)
+
 Three stages, all in integer arithmetic:
 
 1. **Front end.** The chip drives the microphone's clocks and takes 16 kHz samples. Sixteen
