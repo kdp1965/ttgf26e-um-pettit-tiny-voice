@@ -227,7 +227,8 @@ stay at or above 1 MHz). Program the flash with `test/flash.bin` (written by
 | 0 | the five LEDs |
 | 1 | the class number of the last word accepted on `[5:2]`, and `[6]` high once there has been one |
 
-`ui_in[3:2]` is the microphone gain: 0 x1, 1 x4, 2 x16, 3 x64. With a real MEMS microphone
+`ui_in[3:2]` is the microphone gain: 0 x1, 1 x4, 2 x16, 3 x64 (or the flash can turn on the
+automatic gain, below). With a real MEMS microphone
 at arm's length start at x16.
 
 `uo_out[7]` changes level every time a word is accepted. Classes 0 and 1 are silence and
@@ -285,6 +286,50 @@ red, green and blue, which sets the brightness and corrects the balance between 
 `tv/hw.py` takes one brightness and a percentage per color:
 `flash_image(layers, config=3, brightness=40, balance=(100, 60, 80))`. WS2812 pixels on 5 V
 need a level shifter on the data line; from 3.3 V they do not.
+
+### Automatic gain (flash header byte 13)
+
+With the gain on the pins, the right setting depends on how far away the speaker is: any
+one setting works over about 25 dB and fails outside it. The automatic gain chooses among
+seven settings, x1 to x64 in steps of two, by itself:
+
+- a 2 ms block with a sample at or above 3/4 of full scale takes the gain one step down at
+  once, so loud speech is turned down within milliseconds;
+- two seconds of blocks with no sample at or above 1/8 of full scale take it one step up
+  (the time can be 0.5, 1, 2 or 4 s).
+
+Measured with the reference model on 280 test-set words at each level, one every 1.2 s
+(`tools/agc_test.py`):
+
+| Word peaks | Best of the four pin settings | Pins at x1 | Pins at x64 | Automatic (2 s) |
+|---|---|---|---|---|
+| -6 dBFS | 69% | 69% | 21% | 69% |
+| -18 dBFS | 74% | 68% | 38% | 73% |
+| -30 dBFS | 75% | 68% | 69% | 74% |
+| -42 dBFS | 74% | 54% | 74% | 71% |
+| -54 dBFS | 66% | 31% | 66% | 63% |
+
+It is off unless the flash turns it on: `flash_image(layers, agc=dict(release=1000, gmax=6))`,
+or `python -m tv.hw ... --agc`.
+
+### A threshold per word (flash, FEC0h)
+
+One threshold for all words is a compromise: some words score high and could have a higher
+bar, others score low and are missed. Each word can have its own threshold in the flash;
+the chip reads the best word's when it decides. On sequences of the seven words with other
+words among them, by test-set speakers (`tools/threshold_test.py`; thresholds chosen on
+dev-set speakers):
+
+| | Heard | False accepts in 600 words |
+|---|---|---|
+| One threshold, 6144 (as shipped) | 72% | 13 |
+| One threshold, 4608 | 75% | 23 |
+| A threshold per word | 80% | 24 |
+
+So at the same number of false accepts, five points more words are heard; the weakest word,
+"red", goes from 60% to 70%. The values are in `tv/hw.py` (`COLOUR_THRESHOLDS`); they are
+used with `--perword`, and can be tuned again once there are recordings from the real
+microphone.
 
 ### The debug stream (`ui_in[5]` high)
 

@@ -4,7 +4,8 @@
 //
 //   ui_in[0]     microphone SD
 //   ui_in[1]     what uo_out[6:2] shows: 0 the LEDs, 1 the class of the last word
-//   ui_in[3:2]   microphone gain: 0 x1, 1 x4, 2 x16, 3 x64
+//   ui_in[3:2]   microphone gain: 0 x1, 1 x4, 2 x16, 3 x64 (ignored when the
+//                flash turns the automatic gain on)
 //   ui_in[4]     game mode: the LEDs and uo_out[7] belong to the memory game
 //   ui_in[5]     debug stream: uo_out[7] is a 115200 baud serial output
 //   ui_in[7:6]   weight bank: which 64 KB of the flash holds the header and weights
@@ -138,6 +139,7 @@ module tt_um_pettit_tiny_voice (
   wire [7:0]  lvl_g;
   wire [7:0]  lvl_b;
   wire [29:0] pal;
+  wire [5:0]  agc;
   wire        lbl_start;
   wire        lbl_valid;
   wire [7:0]  lbl_data;
@@ -191,6 +193,7 @@ module tt_um_pettit_tiny_voice (
       .rst_n     (rst_c),
       .sd        (ui_in[0]),
       .gain      (ui_in[3:2]),
+      .agc       (agc),
       .sck       (mic_sck),
       .ws        (mic_ws),
       .m_req     (m_req),
@@ -230,6 +233,7 @@ module tt_um_pettit_tiny_voice (
       .lvl_g     (lvl_g),
       .lvl_b     (lvl_b),
       .pal       (pal),
+      .agc       (agc),
       .lbl_start (lbl_start),
       .lbl_valid (lbl_valid),
       .lbl_data  (lbl_data),

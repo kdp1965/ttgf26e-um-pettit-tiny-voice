@@ -64,6 +64,39 @@ def mic_sample(word24, gain):
     return np.clip(v, -32768, 32767)
 
 
+AGC_BLOCK = 32           # samples between gain changes (2 ms)
+AGC_HI = 0x6000          # a block with a sample this large: one step down
+AGC_LO = 0x1000          # a block with no sample this large is quiet
+AGC_VARIANTS = {"1 s": dict(release=500), "2 s": dict(release=1000), "4 s": dict(release=2000)}     # for tools/agc_test.py
+
+
+def agc_samples(word24, release=250, g0=3, gmax=6, hi=AGC_HI, lo=AGC_LO):
+    """The 16-bit samples with the automatic gain, as the chip makes them.
+    The gain is 2^g, g = 0..gmax (6 dB steps), and changes only between
+    blocks of 32 samples: one step down after a block with a sample at or
+    above AGC_HI, one step up after `release` blocks in a row with no sample
+    at or above AGC_LO.  word24: int array (..., samples).  Returns (samples,
+    g per block)."""
+    w = np.atleast_2d(np.asarray(word24, dtype=np.int64))
+    n = w.shape[1] // AGC_BLOCK * AGC_BLOCK
+    out = np.zeros((w.shape[0], w.shape[1]), dtype=np.int64)
+    g = np.full(w.shape[0], g0, dtype=np.int64)
+    q = np.zeros(w.shape[0], dtype=np.int64)
+    gs = []
+    for b in range(0, w.shape[1], AGC_BLOCK):
+        x = np.clip(w[:, b:b + AGC_BLOCK] >> (8 - g)[:, None], -32768, 32767)
+        out[:, b:b + AGC_BLOCK] = x
+        gs.append(g.copy())
+        m = np.where(x < 0, ~x, x).max(axis=1)          # the magnitude as the chip takes it: ones' complement
+        hot, warm = m >= hi, m >= lo
+        q = np.where(warm, 0, q + 1)
+        up = q >= release
+        g = np.where(hot, np.maximum(g - 1, 0), np.where(up, np.minimum(g + 1, gmax), g))
+        q = np.where(up, 0, q)
+    out = out if np.ndim(word24) > 1 else out[0]
+    return out, np.array(gs).T
+
+
 def log2_q3(acc):
     """log2 of a non-negative integer in 1/8 octave steps: 8*e + the three
     bits after the leading one; 0 for 0."""

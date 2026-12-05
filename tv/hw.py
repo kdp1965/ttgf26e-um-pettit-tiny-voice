@@ -4,7 +4,7 @@ from flash.  This file fixes the RAM layout and the flash image, writes the
 parameter file the RTL includes, and has the streaming reference model the
 RTL is checked against.
 
-    python -m tv.hw runs/s64/weights.npz [--config=N] [--bright=32] [--balance=R,G,B]
+    python -m tv.hw runs/s64/weights.npz [--config=N] [--bright=32] [--balance=R,G,B] [--agc[=RELEASE]] [--perword]
                                             -> src/net_params.vh, test/flash.hex, test/flash.bin
 
 RAM: for every layer a buffer of K columns of its input (K = kernel size),
@@ -26,10 +26,18 @@ class.  The header is what makes one chip serve any word set:
     5..7    how bright the pixels' red, green and blue are (0..255 each)
     8..12   the color of each of the five pixels: bits 1..0 red, 3..2 green,
             5..4 blue, each 0 off, 1 a quarter, 2 half, 3 all of its level
-    13..15  0
+    13      the automatic gain: bit 0 on (the gain pins are then ignored),
+            bits 3..1 the most gain it may use as a power of two (6: x64),
+            bits 5..4 the quiet time before a step up (0 2 s, 1 1 s, 2 4 s,
+            3 0.5 s).  It counts only with Ah in byte 4's high half.
+    14..15  0
     16..31  per class, what accepting it does to the five LEDs: bits 4..0 are
             a mask, bits 6..5 say what to do with it: 0 turn those on, 1 turn
             those off, 2 show exactly those, 3 toggle those
+
+Thresholds per word: at FEC0h, per class 4 bytes: a threshold of that word's
+own, 3 bytes low first (the fourth is not used).  FFh as the third byte: the
+word has none and the header's threshold is used.
 
 Labels: per class 16 bytes, eight characters of two bytes (low first), each
 the segments of a 14-segment character (bit 0 segment A ... bit 13 segment
@@ -51,6 +59,10 @@ ON, OFF, SHOW, TOGGLE = 0, 1, 2, 3
 # the colour words: silence, unknown, red, green, blue, yellow, white, on, off
 COLOUR_ACTIONS = [0, 0] + [(ON << 5) | (1 << i) for i in range(5)] + [(SHOW << 5) | 0x1F, (SHOW << 5) | 0x00]
 LABELS = ["", "", "RED", "GREEN", "BLUE", "YELLOW", "WHITE", "ON", "OFF"]
+THR_BASE = 0xFEC0         # where the words' own thresholds are
+AGC_RELEASE = {1000: 0, 500: 1, 2000: 2, 250: 3}      # blocks of 2 ms -> the header's code
+# for runs/s64-multi, from tools/threshold_test.py (dev-set speakers); none below 2048
+COLOUR_THRESHOLDS = [None, None, 3072, 3584, 4096, 2560, 2048, 6656, 7168]
 LABEL_BASE = 0xFF00       # where the labels are, in the 64 KB the image has
 CFG_DISPLAY, CFG_PIXELS, CFG_DEBUG_PIN, CFG_ECHO_TONE = 1, 2, 4, 8
 
@@ -113,10 +125,14 @@ def pixel_levels(brightness=32, balance=(100, 100, 100)):
 PALETTE = [(3, 0, 0), (0, 3, 0), (0, 0, 3), (3, 2, 0), (3, 3, 3)]
 
 
-def flash_image(layers, threshold=None, actions=None, labels=None, config=0, brightness=32, balance=(100, 100, 100), palette=None):
+def flash_image(layers, threshold=None, actions=None, labels=None, config=0, brightness=32, balance=(100, 100, 100), palette=None,
+                thresholds=None, agc=None):
     """The 64 KB a bank of the flash holds.  labels: a string per class (the
     color words' by default); config: CFG_* bits added together; brightness
-    and balance: see pixel_levels; palette: five (red, green, blue), each 0..3."""
+    and balance: see pixel_levels; palette: five (red, green, blue), each 0..3;
+    thresholds: per class a threshold of its own or None; agc: None, or
+    dict(release=1000, gmax=6) to turn the automatic gain on."""
+    agc_byte = 0 if agc is None else 1 | int(agc.get("gmax", 6)) << 1 | AGC_RELEASE[int(agc.get("release", 1000))] << 4
     pal = [r | g << 2 | b << 4 for r, g, b in (PALETTE if palette is None else palette)]
     assert len(pal) == 5
     ncls = layers[-1][0].shape[0]
@@ -125,8 +141,8 @@ def flash_image(layers, threshold=None, actions=None, labels=None, config=0, bri
     actions = (actions + [0] * MAX_CLASSES)[:MAX_CLASSES]
     labels = (list(LABELS if labels is None else labels) + [""] * MAX_CLASSES)[:MAX_CLASSES]
     thr = THRESHOLD if threshold is None else int(threshold)
-    cfg = (0xA0 | int(config)) if config else 0
-    img = bytearray(thr.to_bytes(3, "little") + bytes([ncls - 1, cfg] + pixel_levels(brightness, balance) + pal) + bytes(3) + bytes(actions))
+    cfg = 0xA0 | int(config)
+    img = bytearray(thr.to_bytes(3, "little") + bytes([ncls - 1, cfg] + pixel_levels(brightness, balance) + pal + [agc_byte]) + bytes(2) + bytes(actions))
     assert len(img) == HEADER
     for (w, b, s, d) in layers:
         co, ci, k = w.shape
@@ -134,8 +150,10 @@ def flash_image(layers, threshold=None, actions=None, labels=None, config=0, bri
             img += int(b[o]).to_bytes(2, "little", signed=True)
             for j in range(k):
                 img += bytes(int(v) & 0xFF for v in w[o, :, j])
-    assert len(img) <= LABEL_BASE, "the weights run into the labels"
-    img += bytes([0xFF]) * (LABEL_BASE - len(img))
+    assert len(img) <= THR_BASE, "the weights run into the thresholds"
+    img += bytes([0xFF]) * (THR_BASE - len(img))
+    for t in (list(thresholds or []) + [None] * MAX_CLASSES)[:MAX_CLASSES]:
+        img += bytes([0xFF] * 4) if t is None else int(t).to_bytes(3, "little") + b"\x00"
     for text in labels:
         for p in label_patterns(text):
             img += bytes([p & 0xFF, p >> 8])
@@ -207,9 +225,10 @@ def params_vh(layers):
 
 class Stream:
     """The reference: feed one column of 16 band levels per call."""
-    def __init__(self, layers, threshold=None, actions=None):
+    def __init__(self, layers, threshold=None, actions=None, thresholds=None):
         self.layers = layers
         self.threshold = THRESHOLD if threshold is None else int(threshold)
+        self.thresholds = (list(thresholds or []) + [None] * MAX_CLASSES)[:MAX_CLASSES]     # a word's own
         self.actions = (list(COLOUR_ACTIONS if actions is None else actions) + [0] * MAX_CLASSES)[:MAX_CLASSES]
         self.lay, self.ram_size, _ = layout(layers)
         self.ram = [0] * 1024
@@ -258,7 +277,7 @@ class Stream:
         bg = max(s[0], s[1])
         kw = max(range(2, len(s)), key=lambda i: (s[i], -i))      # the first of equal ones
         hit = 0
-        if s[kw] - bg > self.threshold:
+        if s[kw] - bg > (self.threshold if self.thresholds[kw] is None else self.thresholds[kw]):
             # once per utterance: again only after the scores have fallen
             # back, or when a different word takes over
             if self.armed or kw != self.lastk:
@@ -284,7 +303,9 @@ if __name__ == "__main__":
     open(os.path.join(root, "src", "net_params.vh"), "w").write(params_vh(layers))
     opt = dict((a[2:].split("=") + ["1"])[:2] for a in sys.argv[2:] if a.startswith("--"))
     img = flash_image(layers, config=int(opt.get("config", 0)), brightness=int(opt.get("bright", 32)),
-                      balance=tuple(int(v) for v in opt.get("balance", "100,100,100").split(",")))
+                      balance=tuple(int(v) for v in opt.get("balance", "100,100,100").split(",")),
+                      agc=dict(release=1000 if opt["agc"] == "1" else int(opt["agc"])) if "agc" in opt else None,
+                      thresholds=COLOUR_THRESHOLDS if "perword" in opt else None)
     print("threshold %d, %d classes" % (THRESHOLD, layers[-1][0].shape[0]))
     open(os.path.join(root, "test", "flash.hex"), "w").write("\n".join("%02x" % v for v in img) + "\n")
     open(os.path.join(root, "test", "flash.bin"), "wb").write(img)

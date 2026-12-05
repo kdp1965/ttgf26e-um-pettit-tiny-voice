@@ -17,6 +17,15 @@
 //      (-26 dBFS at 94 dB SPL for the MSM261S4030H0), and the network wants
 //      word peaks above about -36 dBFS.
 //
+//      Or the gain sets itself (`agc`, from the flash header): x1 to x64 in
+//      steps of two, changed only between blocks of 32 samples (2 ms).  A
+//      block with a sample at or above 3/4 of full scale takes the gain one
+//      step down at once; 2 seconds (or what the header says) of blocks
+//      with no sample at or above 1/8 of full scale take it one step up.
+//      So loud speech is turned down within milliseconds and the gain
+//      creeps back up in the quiet, slowly enough not to move much between
+//      one word and the next.
+//
 //   3. The filters.  For each of the 16 bands, per sample:
 //
 //          d    = (x[n] - x[n-2]) << 4
@@ -46,6 +55,10 @@ module tv_frontend (
     // The microphone
     input  wire       sd,            // I2S data
     input  wire [1:0] gain,          // 0: x1, 1: x4, 2: x16, 3: x64
+    input  wire [5:0] agc,           // automatic gain: [0] on (`gain` is then ignored),
+                                     // [3:1] the most gain it may use, as a power of two
+                                     // (6: x64), [5:4] how long the quiet must last for a
+                                     // step up: 0 2 s, 1 1 s, 2 4 s, 3 0.5 s
     output wire       sck,           // clk / 16
     output wire       ws,            // clk / 1024: low for the left channel
 
@@ -90,15 +103,31 @@ module tv_frontend (
   always @(posedge clk)
     if (ph[3:0] == 4'd7 && slot >= 6'd1 && slot <= 6'd22) sr <= {sr[20:0], sd};
 
-  // The gain: drop 6, 4, 2 or 0 of the low bits ...
+  // The automatic gain's settings, as they were at the start of the frame
+  // (they change only between frames), and its state
+  reg                a_on;
+  reg         [2:0]  a_max;
+  reg         [1:0]  a_rel;
+  reg         [2:0]  ag;               // the gain it has chosen, as a power of two: 0 .. 6
+  reg         [4:0]  ablk;             // sample of the block of 32
+  reg                ahot;             // the block has had a sample at or above 3/4 of full scale
+  reg                awarm;            // ... at or above 1/8 of full scale
+  reg         [10:0] aquiet;           // blocks in a row without one
+
+  // The gain as a power of two, 0 .. 6: the pins' (x1, x4, x16, x64) or
+  // the automatic one.  Drop the low bits that are left ...
+  wire        [2:0]  g   = a_on ? ag : {gain, 1'b0};
   wire signed [21:0] srs = sr;
   reg  signed [21:0] xg;
 
   always @* begin
-    case (gain)
-      2'd0:    xg = srs >>> 6;
-      2'd1:    xg = srs >>> 4;
-      2'd2:    xg = srs >>> 2;
+    case (g)
+      3'd0:    xg = srs >>> 6;
+      3'd1:    xg = srs >>> 5;
+      3'd2:    xg = srs >>> 4;
+      3'd3:    xg = srs >>> 3;
+      3'd4:    xg = srs >>> 2;
+      3'd5:    xg = srs >>> 1;
       default: xg = srs;
     endcase
   end
@@ -106,6 +135,17 @@ module tv_frontend (
   // ... and limit what is left to 16 bits
   wire               fits = (xg[21:15] == 7'h00) || (xg[21:15] == 7'h7f);
   wire signed [15:0] xs   = fits ? xg[15:0] : xg[21] ? 16'sh8000 : 16'sh7fff;
+
+  // For the automatic gain: the sample's size (a negative one as its
+  // complement), and what the block has had with this sample included
+  wire        [14:0] xmag    = xs[15] ? ~xs[14:0] : xs[14:0];
+  wire               hot_n   = ahot  | (xmag[14] & xmag[13]);
+  wire               warm_n  = awarm | (|xmag[14:12]);
+
+  // Quiet blocks before a step up: 2 s, 1 s, 4 s or 0.5 s
+  wire        [10:0] a_need  = (a_rel == 2'd0) ? 11'd1000 : (a_rel == 2'd1) ? 11'd500 :
+                               (a_rel == 2'd2) ? 11'd2000 : 11'd250;
+  wire        [10:0] quiet_n = aquiet + 11'd1;
 
   // The sample in hand and the two before it
   reg  signed [15:0] x;
@@ -252,7 +292,23 @@ module tv_frontend (
       samp <= 9'd0;
       par  <= 1'b0;
       st   <= F_IDLE;
+      a_on <= 1'b0;
     end else begin
+
+      // The automatic gain's settings are taken between frames.  While it
+      // is off its state rests at the start: x8, nothing counted.
+      if (frame_tick) begin
+        a_on  <= agc[0];
+        a_max <= agc[3:1];
+        a_rel <= agc[5:4];
+      end
+      if (!a_on) begin
+        ag     <= 3'd3;
+        ablk   <= 5'd0;
+        ahot   <= 1'b0;
+        awarm  <= 1'b0;
+        aquiet <= 11'd0;
+      end
 
       // A byte read in the last clock goes in at the top of sv, so that
       // after nine of them byte 0 is at the bottom
@@ -268,6 +324,27 @@ module tv_frontend (
           band <= 4'd0;
           idx  <= 4'd0;
           st   <= F_RD;
+
+          // The automatic gain: this sample joins its block; after the
+          // block's last sample the gain for the next block is decided
+          if (a_on) begin
+            ablk <= ablk + 5'd1;
+            if (ablk != 5'd31) begin
+              ahot  <= hot_n;
+              awarm <= warm_n;
+            end else begin
+              ahot  <= 1'b0;
+              awarm <= 1'b0;
+              if (hot_n) begin
+                if (ag != 3'd0) ag <= ag - 3'd1;
+                aquiet <= 11'd0;
+              end else if (warm_n) aquiet <= 11'd0;
+              else if (quiet_n >= a_need) begin
+                if (ag < a_max) ag <= ag + 3'd1;
+                aquiet <= 11'd0;
+              end else aquiet <= quiet_n;
+            end
+          end
         end
 
         // Read the band's 9 bytes, one per granted clock, then start the

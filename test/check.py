@@ -1,4 +1,4 @@
-"""check.py WEIGHTS.npz [frames] [gain] [bank] [debug] [config]   Runs the RTL on a test clip and compares
+"""check.py WEIGHTS.npz [frames] [gain] [bank] [debug] [config] [extras]   Runs the RTL on a test clip and compares
 every band level, layer output, score and LED state with the reference model.
 Run from test/ with iverilog on the PATH.   check.py --random[=CLASSES] makes
 random weights, a low threshold and a mix of LED actions.  gain (0..3, the
@@ -8,7 +8,9 @@ the limit.  bank (0..3, ui_in[7:6]) puts the flash image in that 64 KB of
 the flash.  debug (0 or 1, ui_in[5]) turns the serial debug stream on and
 compares every byte of it too.  config (0..7) is the flash header's
 configuration: 1 the I2C display (what it shows is compared), 2 the WS2812
-pixels (compared too), 4 the debug stream on uo_out[3]."""
+pixels (compared too), 4 the debug stream on uo_out[3].  extras: 1 the
+automatic gain (0.5 s release, so that it moves in a short run), 2 a
+threshold per word."""
 import os, subprocess, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import numpy as np
@@ -20,6 +22,9 @@ gain = int(sys.argv[3]) if len(sys.argv) > 3 else 0
 bank = int(sys.argv[4]) if len(sys.argv) > 4 else 0
 debug = int(sys.argv[5]) if len(sys.argv) > 5 else 0
 config = int(sys.argv[6]) if len(sys.argv) > 6 else 0
+extras = int(sys.argv[7]) if len(sys.argv) > 7 else 0
+agc = dict(release=250, gmax=6) if extras & 1 else None
+thresholds = None
 actions = None
 labels = None
 bright, balance, palette = 32, (100, 100, 100), None
@@ -33,11 +38,15 @@ if sys.argv[1].startswith("--random"):
     abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
     bright, balance = 157, (100, 61, 33)
     palette = [tuple(int(v) for v in rng.integers(0, 4, 3)) for _ in range(5)]
+    if extras & 2:
+        thresholds = [None if rng.random() < 0.3 else int(rng.integers(500, 6000)) for _ in range(16)]
     labels = ["".join(abc[int(v)] for v in rng.integers(0, len(abc), int(rng.integers(0, 9)))) for _ in range(16)]
 else:
     layers = hw.load_layers(sys.argv[1])
+    if extras & 2:
+        thresholds = hw.COLOUR_THRESHOLDS
 open(os.path.join(here, "..", "src", "net_params.vh"), "w").write(hw.params_vh(layers))
-open(os.path.join(here, "flash.hex"), "w").write("\n".join("%02x" % v for v in hw.flash_image(layers, actions=actions, labels=labels, config=config, brightness=bright, balance=balance, palette=palette)) + "\n")
+open(os.path.join(here, "flash.hex"), "w").write("\n".join("%02x" % v for v in hw.flash_image(layers, actions=actions, labels=labels, config=config, brightness=bright, balance=balance, palette=palette, thresholds=thresholds, agc=agc)) + "\n")
 
 # the clip: speech from the test set, several clips one after the other, loud
 d = np.load(os.path.join(here, "..", "data", "cache", "audio_test.npz"))
@@ -53,11 +62,26 @@ keep = 8 - 2 * gain
 w = np.clip(loud * 256 >> (2 * gain), -(1 << 23), (1 << 23) - 1)
 w = (w >> keep << keep) | rng2.integers(0, 1 << keep, ns)
 x = frontend.mic_sample(w, gain)
+xc = [0] + [int(v) for v in x]            # what the chip takes: it sees one zero sample first
+if agc:
+    # The gain is automatic from the second frame after the first decision
+    # (the header is read at the decision; the front end takes the setting
+    # at the next frame's end).  The first decision's frame follows from
+    # the strides alone.
+    dry = hw.Stream(layers)
+    f0 = 0
+    while not any(it[0] == "S" for it in dry.log):
+        dry.frame([0] * 16)
+        f0 += 1
+    s0 = (f0 + 1) * 320
+    xa, gains = frontend.agc_samples(np.array([0] + [int(v) for v in w])[s0:], **agc)
+    xc = xc[:s0] + [int(v) for v in xa]
+    print("automatic gain from sample %d; its gain went through %s" % (s0, sorted(set(int(v) for v in gains[0]))))
 open(os.path.join(here, "samples.hex"), "w").write("\n".join("%06x" % (int(v) & 0xFFFFFF) for v in w) + "\n")
 
 # the reference: the chip sees one zero sample first
-feats = frontend.features_ref([0] + [int(v) for v in x])
-ref = hw.Stream(layers, actions=actions)
+feats = frontend.features_ref(xc)
+ref = hw.Stream(layers, actions=actions, thresholds=thresholds)
 exp = []
 uart = [0xF2, 0, 0, 0, 0, 0, 0]      # the debug stream: the RAM test's result (nothing wrong), then a
                                      # packet per frame, and one per decision
@@ -138,7 +162,7 @@ for name, want, on in (("disp.txt", dexp, config & 1), ("pix.txt", pexp, config 
         print("%s: %d changes the same" % ("display" if name[0] == "d" else "pixels", len(want)))
 if bad is None and len(got) == len(exp):
     print("the same: %d lines (%d band levels, %d layer outputs, %d score updates) over %d frames; gain setting %d, bank %d, %d samples at the limit" % (
-        len(exp), kinds["F"], kinds["L"], kinds["S"], len(feats), gain, bank, int((np.abs(x) >= 32767).sum())))
+        len(exp), kinds["F"], kinds["L"], kinds["S"], len(feats), gain, bank, int((np.abs(np.array(xc)) >= 32767).sum())))
     print("LEDs and last class over time:", " ".join(l[2:].replace(" ", "/") for l in exp if l[0] == "D"))
 else:
     print("DIFFERENT: %d lines from the RTL, %d expected; first difference at line %s" % (len(got), len(exp), bad))

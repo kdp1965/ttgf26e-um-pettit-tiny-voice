@@ -179,8 +179,9 @@ which is a leaky sum over roughly the last four columns, about 0.6 seconds.
 Class 0 is "silence" and class 1 is "unknown word"; classes 2 and up are the words. With
 `margin = (best word score) - max(s[0], s[1])`:
 
-- a word is **accepted** when `margin > threshold`, if the detector is armed or the best word
-  is a different one from the last word accepted;
+- a word is **accepted** when `margin > threshold` (the best word's own threshold if the
+  flash gives it one, else the header's), if the detector is armed or the best word is a
+  different one from the last word accepted;
 - accepting disarms the detector;
 - the detector is **re-armed** when `margin <= 0`.
 
@@ -262,6 +263,50 @@ from the flash by the engine when a word is accepted, after the LED action, and 
 registers. The pixels are sent every frame: 120 bits of 20 clocks each (1.22 us), high for
 5 clocks (305 ns) for a 0 and 13 (793 ns) for a 1, then low until the next frame.
 
+### Automatic gain (flash header byte 13)
+
+With the gain on the pins, the right setting depends on how far away the speaker is: any
+one setting works over about 25 dB and fails outside it. The automatic gain chooses among
+seven settings, x1 to x64 in steps of two, by itself:
+
+- a 2 ms block with a sample at or above 3/4 of full scale takes the gain one step down at
+  once, so loud speech is turned down within milliseconds;
+- two seconds of blocks with no sample at or above 1/8 of full scale take it one step up
+  (the time can be 0.5, 1, 2 or 4 s).
+
+Measured with the reference model on 280 test-set words at each level, one every 1.2 s
+(`tools/agc_test.py`):
+
+| Word peaks | Best of the four pin settings | Pins at x1 | Pins at x64 | Automatic (2 s) |
+|---|---|---|---|---|
+| -6 dBFS | 69% | 69% | 21% | 69% |
+| -18 dBFS | 74% | 68% | 38% | 73% |
+| -30 dBFS | 75% | 68% | 69% | 74% |
+| -42 dBFS | 74% | 54% | 74% | 71% |
+| -54 dBFS | 66% | 31% | 66% | 63% |
+
+It is off unless the flash turns it on: `flash_image(layers, agc=dict(release=1000, gmax=6))`,
+or `python -m tv.hw ... --agc`.
+
+### A threshold per word (flash, FEC0h)
+
+One threshold for all words is a compromise: some words score high and could have a higher
+bar, others score low and are missed. Each word can have its own threshold in the flash;
+the chip reads the best word's when it decides. On sequences of the seven words with other
+words among them, by test-set speakers (`tools/threshold_test.py`; thresholds chosen on
+dev-set speakers):
+
+| | Heard | False accepts in 600 words |
+|---|---|---|
+| One threshold, 6144 (as shipped) | 72% | 13 |
+| One threshold, 4608 | 75% | 23 |
+| A threshold per word | 80% | 24 |
+
+So at the same number of false accepts, five points more words are heard; the weakest word,
+"red", goes from 60% to 70%. The values are in `tv/hw.py` (`COLOUR_THRESHOLDS`); they are
+used with `--perword`, and can be tuned again once there are recordings from the real
+microphone.
+
 ### The debug stream (`tv_debug.v`, `ui_in[5]` high)
 
 `uo_out[7]` becomes a serial output, 8 data bits, no parity, 115200 baud (one bit is 142
@@ -312,7 +357,8 @@ The network's 880 bytes and the filter state's 144 fill the RAM exactly.
 | 4 | configuration: `A0h` plus bit 0 an I2C display on `uio[7:6]`, bit 1 WS2812 pixels on `uo_out[2]`, bit 2 the debug stream on `uo_out[3]`, bit 3 the game's tone for a color said right; any value without `Ah` in its high half means none of them |
 | 5 .. 7 | how bright the pixels' red, green and blue are (0 to 255 each) |
 | 8 .. 12 | the color of each of the five pixels: bits 1..0 red, 3..2 green, 5..4 blue, each 0 off, 1 a quarter, 2 half, 3 all of that color's level |
-| 13 .. 15 | zero |
+| 13 | the automatic gain: bit 0 on (the gain pins are then ignored), bits 3..1 the most gain it may use as a power of two (6 is x64), bits 5..4 how long the quiet must last before a step up (0: 2 s, 1: 1 s, 2: 4 s, 3: 0.5 s); needs `Ah` in byte 4's high half |
+| 14 .. 15 | zero |
 | 16 .. 31 | per class, what accepting it does to the LEDs: bits 4..0 a mask, bits 6..5 the operation (0 turn those on, 1 turn those off, 2 show exactly those, 3 toggle those) |
 | 32 .. 3231 | layer 1 |
 | 3232 .. 15647 | layer 2 |
@@ -320,12 +366,13 @@ The network's 880 bytes and the filter state's 144 fill the RAM exactly.
 | 28064 .. 40479 | layer 4 |
 | 40480 .. 52895 | layer 5 |
 | 52896 .. 53489 | the linear layer (for 9 classes) |
+| FEC0h .. FEFFh | per class 4 bytes: a threshold of that word's own, 3 bytes low first; with FFh as the third byte the word has none and the header's threshold is used |
 | FF00h .. FFFFh | per class 16 bytes: the word as eight 14-segment characters for the display, two bytes each, low first (bit 15 set: blank) |
 
 Within a layer, for each output: the bias (2 bytes, low first), then for each kernel tap,
 oldest column first, the weight of every input channel.
 
-The chip reads bytes 0 to 12 every time the linear layer is about to run, and one of bytes 16
+The chip reads bytes 0 to 13 every time the linear layer is about to run, and one of bytes 16
 to 31 and that class's label when a word is accepted. Nothing in the logic knows which words the weights stand for,
 so a different word set, threshold or LED behaviour is a different flash image. What is fixed
 in the silicon is the shape of the network and the front end.

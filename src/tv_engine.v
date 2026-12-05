@@ -17,8 +17,9 @@
 // it writes an output; the front end has every other clock.
 //
 // The flash starts with a header (see tv/hw.py): the threshold, the number
-// of classes and a configuration byte, read again every time the last layer
-// is about to run, and one byte per class saying what accepting that class
+// of classes and the configuration, read again every time the last layer
+// is about to run (a word may have a threshold of its own, read when it is
+// the best one), and one byte per class saying what accepting that class
 // does to the LEDs, read when a word is accepted.  After that byte the
 // word's label (16 bytes at FF00h + 16 * class: what a display shows for it)
 // is read and passed on.  So the word set, the threshold, what the LEDs do
@@ -70,6 +71,7 @@ module tv_engine (
     output reg  [7:0]  lvl_r,         // how bright the pixels' red, green and blue are
     output reg  [7:0]  lvl_g,         // (header bytes 5, 6, 7)
     output reg  [7:0]  lvl_b,
+    output wire [5:0]  agc,           // the front end's automatic gain (header byte 13)
     output reg  [29:0] pal,           // the color of each of the five pixels, six bits each:
                                       // [1:0] red, [3:2] green, [5:4] blue, as 0 off,
                                       // 1 a quarter, 2 half, 3 all of that color's level
@@ -113,6 +115,8 @@ module tv_engine (
   localparam S_CMP    = 5'd15;   // compare the score just updated
   localparam S_LBL    = 5'd16;   // start the flash read at the accepted class's label
   localparam S_LBLB   = 5'd17;   // the label's 16 bytes
+  localparam S_THR    = 5'd18;   // start the flash read at the best word's own threshold
+  localparam S_THRB   = 5'd19;   // its three bytes
 
   // ---------------------------------------------------------------------
   // Registers
@@ -149,6 +153,9 @@ module tv_engine (
 
   // From the flash header
   reg        [23:0] thr;              // the threshold
+  reg        [15:0] tw;               // a word's own threshold, until its last byte arrives
+  reg               cfg_ok;           // the header's configuration byte had Ah in its high half
+  reg        [5:0]  agc_r;            // header byte 13
   reg        [3:0]  hb;               // which header byte is next
   reg        [3:0]  lc;               // which label byte is next
 
@@ -231,6 +238,9 @@ module tv_engine (
   wire signed [24:0] margin  = {kw[23], kw} - {bg[23], bg};
   wire               accept  = margin > $signed({1'b0, thr});
 
+  // The automatic gain counts only in an image that has a configuration
+  assign agc = cfg_ok ? agc_r : 6'd0;
+
   // Between decisions the ring is at rest: class c's score is score[c]
   assign dbg_score = score[dbg_sel];
 
@@ -267,6 +277,8 @@ module tv_engine (
       armed <= 1'b1;
       lastk <= 4'd0;
       cfg   <= 4'd0;
+      cfg_ok <= 1'b0;
+      agc_r  <= 6'd0;
       for (i = 0; i < 8; i = i + 1) wp[i] <= 2'd0;
       for (i = 0; i < 16; i = i + 1) score[i] <= 24'sd0;
     end else begin
@@ -289,7 +301,8 @@ module tv_engine (
         end
 
         // Before the last layer: the threshold, the number of classes, the
-        // configuration and the pixels' levels and colors (header bytes 0 to 12)
+        // configuration, the pixels' levels and colors and the automatic
+        // gain (header bytes 0 to 13)
         S_HDR: begin
           f_start <= 1'b1;
           f_addr  <= 24'd0;
@@ -307,7 +320,10 @@ module tv_engine (
             4'd1:  thr[15:8]  <= f_data;
             4'd2:  thr[23:16] <= f_data;
             4'd3:  ncls_m1    <= f_data[3:0];
-            4'd4:  cfg        <= (f_data[7:4] == 4'hA) ? f_data[3:0] : 4'd0;
+            4'd4:  begin
+              cfg    <= (f_data[7:4] == 4'hA) ? f_data[3:0] : 4'd0;
+              cfg_ok <= (f_data[7:4] == 4'hA);
+            end
             4'd5:  lvl_r      <= f_data;
             4'd6:  lvl_g      <= f_data;
             4'd7:  lvl_b      <= f_data;
@@ -315,10 +331,11 @@ module tv_engine (
             4'd9:  pal[11:6]  <= f_data[5:0];
             4'd10: pal[17:12] <= f_data[5:0];
             4'd11: pal[23:18] <= f_data[5:0];
+            4'd12: pal[29:24] <= f_data[5:0];
             default: begin
-              pal[29:24] <= f_data[5:0];
-              f_stop     <= 1'b1;
-              st         <= S_START;
+              agc_r  <= f_data[5:0];
+              f_stop <= 1'b1;
+              st     <= S_START;
             end
           endcase
         end
@@ -413,7 +430,7 @@ module tv_engine (
         S_FIN: begin
           pend <= 1'b0;
           if (!last_layer) st <= S_ADV;
-          else if (rot == 4'd0) st <= S_DECIDE;
+          else if (rot == 4'd0) st <= S_THR;
           else begin
             for (i = 0; i < 15; i = i + 1) score[i] <= score[i+1];
             score[15] <= score[0];
@@ -426,6 +443,29 @@ module tv_engine (
           wp[Ln] <= tv_k3(Ln) ? inc3(wp[Ln]) : 2'd0;
           L      <= Ln;
           st     <= S_CHECK;
+        end
+
+        // The best word may have a threshold of its own: 3 bytes, low first,
+        // at FEC0h + 4 * class.  With FFh as the third (an erased flash) it
+        // has none, and the header's threshold stands.
+        S_THR: begin
+          f_start <= 1'b1;
+          f_addr  <= {8'h00, 8'hFE, 2'b11, kwi, 2'b00};
+          hb      <= 4'd0;
+          st      <= S_THRB;
+        end
+
+        S_THRB: if (f_valid) begin
+          hb <= hb + 4'd1;
+          case (hb)
+            4'd0: tw[7:0]  <= f_data;
+            4'd1: tw[15:8] <= f_data;
+            default: begin
+              if (f_data != 8'hFF) thr <= {f_data, tw};
+              f_stop <= 1'b1;
+              st     <= S_DECIDE;
+            end
+          endcase
         end
 
         // A word is accepted once per utterance: again only after the scores
