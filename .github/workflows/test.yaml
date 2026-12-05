@@ -1,0 +1,25 @@
+name: test
+on: [push, workflow_dispatch]
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v6
+
+      - name: Install iverilog
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y iverilog
+
+      # The RTL on 2.4 seconds of speech: every band level, layer output,
+      # score, LED state and accepted class must equal test/ci/expected.txt,
+      # which the reference model (tv/hw.py) produced.
+      - name: Run the RTL against the reference trace
+        run: make -C test
+
+      - name: Upload the trace
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: trace
+          path: test/trace.txt

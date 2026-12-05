@@ -52,6 +52,12 @@ subprocess.check_call(["vvp", "-n", "sim.vvp"], cwd=here, stdout=subprocess.DEVN
 got = open(os.path.join(here, "trace.txt")).read().split("\n")[:-1]
 kinds = {k: sum(1 for l in exp if l[0] == k) for k in "FLSD"}
 bad = next((i for i, (a, b) in enumerate(zip(got, exp)) if a != b), None)
+if bad is None and len(got) == len(exp) and os.environ.get("SAVE_CI"):
+    ci = os.path.join(here, "ci")
+    for name in ("samples.hex", "flash.hex"):
+        open(os.path.join(ci, name), "w").write(open(os.path.join(here, name)).read())
+    open(os.path.join(ci, "expected.txt"), "w").write("\n".join(exp) + "\n")
+    open(os.path.join(ci, "ns.txt"), "w").write("%d\n" % ns)
 if bad is None and len(got) == len(exp):
     print("the same: %d lines (%d band levels, %d layer outputs, %d score updates) over %d frames" % (len(exp), kinds["F"], kinds["L"], kinds["S"], len(feats)))
     print("LEDs and last class over time:", " ".join(l[2:].replace(" ", "/") for l in exp if l[0] == "D"))

@@ -1,5 +1,6 @@
-data/
-runs/
+data
+runs
+tt_submission
 __pycache__/
 .DS_Store
 harden/runs/
@@ -9,4 +10,5 @@ test/sim.vvp
 test/trace.txt
 test/samples.hex
 test/flash.hex
+!test/ci/*
 test/flash.bin

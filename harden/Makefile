@@ -38,11 +38,12 @@ clean:
 
 # Copy a run's GDS, LEF and powered netlist to ../local_build/, which is what
 # the gds workflow publishes and prechecks:  make promote RUN=runs/s1
+# (KLayout's GDS: Magic's has the SRAM macro's inner cells as extra top cells)
 TOP = tt_um_pettit_tiny_voice
 promote:
 	@test -f $(RUN)/final/gds/$(TOP).gds || (echo "no final GDS in '$(RUN)'"; exit 1)
 	mkdir -p ../local_build/gds ../local_build/lef ../local_build/pnl
-	cp $(RUN)/final/gds/$(TOP).gds ../local_build/gds/
+	cp $(RUN)/final/klayout_gds/$(TOP).klayout.gds ../local_build/gds/$(TOP).gds
 	cp $(RUN)/final/lef/$(TOP).lef ../local_build/lef/
 	cp $(RUN)/final/pnl/$(TOP).pnl.v ../local_build/pnl/
 

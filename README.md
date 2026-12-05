@@ -1,11 +1,21 @@
+![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg)
+
 # Tiny Voice
 
-A keyword spotter small enough to become a Tiny Tapeout design: an I2S microphone in, and
-one output per colour word out. It listens for **red, green, blue, yellow, white, on, off**.
+A keyword spotter for Tiny Tapeout (gf180mcu, a 3x4 block): an I2S microphone in, the word
+it heard out. With the weights here it listens for **red, green, blue, yellow, white, on,
+off**; the word set, the threshold and what each word does to the LEDs all live in an
+external flash with the weights.
 
-This directory is the Python side: the data, the audio front end, the network and its
-training. Everything the chip will compute is integer arithmetic here already, so the RTL
-can be checked against it bit for bit.
+- [Read the documentation for the project](docs/info.md)
+
+The repository holds both halves: the Python side (the data, the audio front end, the
+network and its training, in `tv/`, `train.py` and `train_stream.py`) and the chip (`src/`,
+`test/`, `harden/`). Everything the chip computes is integer arithmetic in the Python model
+too, and the RTL is checked against it bit for bit.
+
+`local_build/` holds the GDS, LEF and netlist of the local harden, which the `gds` workflow
+publishes and prechecks.
 
 ## The pipeline
 
@@ -55,7 +65,12 @@ python -m tv.frontend          # the front end's self-check
 python -m tv.data index
 python -m tv.data audio
 python -m tv.data features
-python train.py --arch strided # -> runs/strided/weights.npz, report.json
+python train.py --arch s64     # one-second clips -> runs/s64/weights.npz, report.json
+
+python -m tv.data stream       # three-second windows of one to three words
+python train_stream.py --out runs/s64-multi    # trained for the chip's decision rule
+python tools/sequence_test.py runs/s64-multi/weights.npz --gap=1.5
+python -m tv.hw runs/s64-multi/weights.npz     # -> src/net_params.vh, test/flash.bin
 ```
 
 ## The chip
