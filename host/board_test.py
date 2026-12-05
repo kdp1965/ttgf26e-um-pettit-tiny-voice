@@ -17,6 +17,8 @@ IDLE = "tt_um_pettit_adpcm"          # a micro tile design: its top has no uio p
 NAME = "tt_um_pettit_tiny_voice"
 DO_FLASH = True
 GAIN = 0                             # the design's microphone gain setting, ui_in[3:2]
+BANK = 0                             # which 64 KB of the flash holds the image, ui_in[7:6]
+DEBUG = 0                            # 1: capture the debug stream from uo_out[7], ui_in[5]
 
 DemoboardDetect.probe()
 tt = DemoBoard()
@@ -24,7 +26,7 @@ G = lambda n: getattr(tt.pins, n).gpio_num
 CS, D0, D1, SCK, D2, D3, RA, RB = [G("uio%d" % i) for i in range(8)]
 
 
-def flash_program(path):
+def flash_program(path, base):
     getattr(tt.shuttle, IDLE).enable()
     tt.reset_project(True)
     cs = Pin(CS, Pin.OUT, value=1)
@@ -45,13 +47,14 @@ def flash_program(path):
         sr2 = cmd(b"\x35", 1)[0]
     print("status register 2: %02x (QE %s)" % (sr2, "set" if sr2 & 2 else "NOT SET"))
     data = open(path, "rb").read()
-    for a in range(0, len(data), 65536):
+    for a in range(base, base + len(data), 65536):
         cmd(b"\x06"); cmd(bytes([0xd8, a >> 16, (a >> 8) & 255, 0])); busy()
     for a in range(0, len(data), 256):
-        cmd(b"\x06"); cmd(bytes([0x02, a >> 16, (a >> 8) & 255, 0]) + data[a:a + 256]); busy()
-    cs(0); spi.write(b"\x03\x00\x00\x00"); back = spi.read(len(data)); cs(1)
+        b = base + a
+        cmd(b"\x06"); cmd(bytes([0x02, b >> 16, (b >> 8) & 255, 0]) + data[a:a + 256]); busy()
+    cs(0); spi.write(bytes([0x03, base >> 16, (base >> 8) & 255, 0])); back = spi.read(len(data)); cs(1)
     ok = back == data
-    print("flash: %d bytes programmed, read back %s" % (len(data), "the same" if ok else "DIFFERENT"))
+    print("flash: %d bytes programmed at %06x, read back %s" % (len(data), base, "the same" if ok else "DIFFERENT"))
     for p in (CS, D0, D1, SCK, D2, D3, RA, RB):
         Pin(p, Pin.IN, pull=None)
     return ok
@@ -77,6 +80,24 @@ def mic():
     wrap()
 
 
+# The debug stream: 8 data bits, least significant first, sampled in the
+# middle of each bit at 8 steps per bit.  The byte ends up in the top of the
+# word pushed.
+@rp2.asm_pio(in_shiftdir=rp2.PIO.SHIFT_RIGHT)
+def uart_rx():
+    label("start")
+    wait(0, pin, 0)
+    set(x, 7)                 [10]
+    label("bitloop")
+    in_(pins, 1)
+    jmp(x_dec, "bitloop")     [6]
+    jmp(pin, "good")
+    wait(1, pin, 0)
+    jmp("start")
+    label("good")
+    push(block)
+
+
 def play(path):
     getattr(tt.shuttle, NAME).enable()
     tt.clock_project_PWM(16384000)
@@ -84,8 +105,23 @@ def play(path):
     Pin(G("ui_in1"), Pin.OUT, value=1)    # ui_in[1]: show the class number (the SDK leaves the inputs to the DIP switches)
     Pin(G("ui_in2"), Pin.OUT, value=GAIN & 1)
     Pin(G("ui_in3"), Pin.OUT, value=(GAIN >> 1) & 1)
+    Pin(G("ui_in4"), Pin.OUT, value=0)
+    Pin(G("ui_in5"), Pin.OUT, value=DEBUG)
+    Pin(G("ui_in6"), Pin.OUT, value=BANK & 1)
+    Pin(G("ui_in7"), Pin.OUT, value=(BANK >> 1) & 1)
     pio = rp2.PIO(1)
     pio.gpio_base(Pin(16))
+    if DEBUG:
+        # a bit of the stream is 142 of the design's clocks; the bytes go
+        # from the PIO's FIFO (PIO1 RXF1, top byte; DREQ 13) to memory by DMA
+        tx = Pin(G("uo_out7"), Pin.IN)
+        rx = rp2.StateMachine(5, uart_rx, freq=8 * tt.auto_clocking_freq // 142, in_base=tx, jmp_pin=tx)
+        ubuf = bytearray(32768)
+        udma = rp2.DMA()
+        machine.mem32[0x50000464] = 1 << udma.channel
+        udma.config(read=0x50300027, write=ubuf, count=len(ubuf),
+                    ctrl=udma.pack_ctrl(size=0, inc_read=False, inc_write=True, treq_sel=13), trigger=True)
+        rx.active(1)
     sm = rp2.StateMachine(4, mic, out_base=Pin(G("ui_in0")), in_base=Pin(G("uo_out0")))
     BLOCK = 16384
     f = open(path, "rb")
@@ -116,7 +152,7 @@ def play(path):
     def poll(t0):
         nonlocal last
         v = int(tt.uo_out.value)
-        key = (v >> 2) & 0x3f        # the toggle, valid and class bits
+        key = (v >> 2) & (0x1f if DEBUG else 0x3f)   # the toggle (unless it is the stream), valid and class bits
         if key != last:
             if last != -1:
                 events.append((time.ticks_diff(time.ticks_ms(), t0), (v >> 2) & 15))
@@ -155,13 +191,23 @@ def play(path):
         abort()
         sm.active(0)
         dma[0].close(); dma[1].close()
-        Pin(G("ui_in0"), Pin.IN)
+        if DEBUG:
+            rx.active(0)
+            nu = len(ubuf) - (udma.count & 0x0fffffff)
+            udma.active(0)
+            machine.mem32[0x50000464] = 1 << udma.channel
+            udma.close()
+        for i in range(8):
+            Pin(G("ui_in%d" % i), Pin.IN)
     print("clock", tt.auto_clocking_freq if hasattr(tt, "auto_clocking_freq") else "?", "system", machine.freq())
     for t, c in events:
         print("E", t, c)
+    if DEBUG:
+        for a in range(0, nu, 32):
+            print("U", "".join("%02x" % b for b in ubuf[a:min(nu, a + 32)]))
     print("DONE", len(events))
 
 
 if DO_FLASH:
-    flash_program("/tv/flash.bin")
+    flash_program("/tv/flash.bin", BANK << 16)
 play("/tv/audio.bin")

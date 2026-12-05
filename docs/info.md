@@ -51,6 +51,46 @@ unknown; with these weights 2 to 8 are red, green, blue, yellow, white, on, off.
 
 After reset the first second of output is meaningless: the RAM starts with whatever it held.
 
+### The memory game (`ui_in[4]` high)
+
+The chip shows a sequence of colors, one LED and one tone at a time, and the player says the
+sequence back. Each round the sequence is one color longer, up to 31.
+
+- Idle, a light runs round the four game colors: red (`uo_out[2]`), blue (`[4]`), yellow
+  (`[5]`), white (`[6]`). Green is not in the game.
+- Say "on" to start. `uo_out[7]` is the tone, a square wave for a piezo buzzer or a small
+  amplifier (red 310 Hz, blue 209 Hz, yellow 252 Hz, white 415 Hz).
+- After the sequence there is 0.6 s of silence; then say the colors. The LED of each color
+  that was heard flashes. **Wait for the flash before saying the next color**: a word the
+  chip did not hear costs nothing and can be said again, but if it misses one and hears the
+  next, that next one is the wrong color.
+- A wrong color ends the game: a 110 Hz buzz with all five LEDs blinking, then the number of
+  rounds completed on the LEDs in binary for three seconds. "On" starts a new game; "off"
+  stops one at any time.
+
+The game reads the LED actions in the flash header, not the words, so other word sets play
+it too: a class that turns on exactly one of LEDs 0, 2, 3, 4 is a color, one that shows all
+five is "start", one that shows none is "stop".
+
+### The debug stream (`ui_in[5]` high)
+
+`uo_out[7]` becomes a serial output, 8 data bits, no parity, 115200 baud (one bit is 142
+clocks). Everything the network sees and decides is on it:
+
+| Packet | Bytes | When |
+|---|---|---|
+| `F0`, 16 band levels | 17 | every frame (20 ms) |
+| `F1`, the number of classes, each class's running score (3 bytes, low first), the last class accepted, the LEDs | 4 + 3 per class | every decision (160 ms) |
+
+This is the way to see how loud the microphone is in each band, to set the gain, and to
+choose a threshold for new weights.
+
+### Weight banks (`ui_in[7:6]`)
+
+The header and weights fit in 64 KB. `ui_in[7:6]` chooses which 64 KB of the flash's first
+256 KB the chip reads, so one flash can hold four word sets or four trainings and the pins
+choose between them. Change them with the chip in reset.
+
 ## External hardware
 
 - An I2S microphone that takes its clocks from the chip, such as the MSM261S4030H0:

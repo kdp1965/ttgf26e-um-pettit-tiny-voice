@@ -46,10 +46,13 @@ Everything is integer arithmetic. The same arithmetic is written in Python (`tv/
 | `ui_in[0]` | in | microphone data (I2S SD) |
 | `ui_in[1]` | in | what `uo_out[6:2]` shows: 0 the LEDs, 1 the class of the last word |
 | `ui_in[3:2]` | in | microphone gain: 0 x1, 1 x4, 2 x16, 3 x64 |
+| `ui_in[4]` | in | game mode: the LEDs and `uo_out[7]` belong to the memory game |
+| `ui_in[5]` | in | debug stream: `uo_out[7]` is a 115200 baud serial output |
+| `ui_in[7:6]` | in | weight bank: which 64 KB of the flash holds the header and weights |
 | `uo_out[0]` | out | microphone SCK, clk/16 = 1.024 MHz |
 | `uo_out[1]` | out | microphone WS, clk/1024 = 16 kHz |
 | `uo_out[6:2]` | out | five LEDs; or the class number on `[5:2]` and "there has been one" on `[6]` |
-| `uo_out[7]` | out | changes level every time a word is accepted |
+| `uo_out[7]` | out | changes level every time a word is accepted; the tone in game mode; the debug stream when that is on |
 | `uio[0]`, `uio[3]` | out | flash CS and SCK |
 | `uio[1]`, `uio[2]`, `uio[4]`, `uio[5]` | in/out | flash D0 to D3 |
 | `uio[6]`, `uio[7]` | out | held high: the RAM selects of the Tiny Tapeout QSPI PMOD |
@@ -188,6 +191,62 @@ score had not fallen back in between.
 Accepting a word does three things: `uo_out[7]` changes level, the class number is latched
 (visible on `uo_out[5:2]` with `ui_in[1]` high), and the LEDs change as the flash header says
 for that class.
+
+## The memory game, the debug stream and the weight banks
+
+Three things added around the recognizer, none of which changes what it computes.
+
+### The memory game (`tv_game.v`, `ui_in[4]` high)
+
+The chip shows a sequence of colors, one LED and one tone at a time, and the player says the
+sequence back. Each round the sequence is one color longer, up to 31.
+
+- Idle, a light runs round the four game colors: red (`uo_out[2]`), blue (`[4]`), yellow
+  (`[5]`), white (`[6]`). Green is not in the game.
+- Say "on" to start. `uo_out[7]` is the tone, a square wave for a piezo buzzer or a small
+  amplifier (red 310 Hz, blue 209 Hz, yellow 252 Hz, white 415 Hz).
+- After the sequence there is 0.6 s of silence; then say the colors. The LED of each color
+  that was heard flashes. **Wait for the flash before saying the next color**: a word the
+  chip did not hear costs nothing and can be said again, but if it misses one and hears the
+  next, that next one is the wrong color.
+- A wrong color ends the game: a 110 Hz buzz with all five LEDs blinking, then the number of
+  rounds completed on the LEDs in binary for three seconds. "On" starts a new game; "off"
+  stops one at any time.
+
+The game reads the LED actions in the flash header, not the words, so other word sets play
+it too: a class that turns on exactly one of LEDs 0, 2, 3, 4 is a color, one that shows all
+five is "start", one that shows none is "stop".
+
+The sequence is not stored. A 32-bit LFSR (x^32 + x^22 + x^2 + x + 1) runs all the time and
+is stirred every clock by the low bit of the network's accumulator and by the microphone's
+data bit; its value when "on" is heard is the game's seed, and the sequence is replayed from
+the seed, eight LFSR steps per color, both to show it and to check the answers. A color that
+would repeat the one before is moved on by one, because the recognizer accepts the same word
+twice only after a pause. Tones sound only while the chip shows the sequence and at the end
+of a game, so the microphone never hears them while the chip listens.
+
+### The debug stream (`tv_debug.v`, `ui_in[5]` high)
+
+`uo_out[7]` becomes a serial output, 8 data bits, no parity, 115200 baud (one bit is 142
+clocks). Everything the network sees and decides is on it:
+
+| Packet | Bytes | When |
+|---|---|---|
+| `F0`, 16 band levels | 17 | every frame (20 ms) |
+| `F1`, the number of classes, each class's running score (3 bytes, low first), the last class accepted, the LEDs | 4 + 3 per class | every decision (160 ms) |
+
+This is the way to see how loud the microphone is in each band, to set the gain, and to
+choose a threshold for new weights.
+
+The band levels are read back from the RAM, where the front end has just written them, in
+the clocks neither the engine nor the front end uses it; the scores come from the engine's
+registers after each decision.
+
+### Weight banks (`ui_in[7:6]`)
+
+The header and weights fit in 64 KB. `ui_in[7:6]` chooses which 64 KB of the flash's first
+256 KB the chip reads, so one flash can hold four word sets or four trainings and the pins
+choose between them. Change them with the chip in reset.
 
 ## Memory map
 
@@ -332,6 +391,16 @@ PMOD's flash and plays test-set speech into `ui_in[0]` as an I2S microphone woul
 accepted the same words in the same order as the reference model in every run, at gain
 settings x1, x16 and x64. `host/live.py` streams a computer's microphone the same way.
 
+The three additions were checked on the FPGA as well:
+
+| What | How | Result |
+|---|---|---|
+| Debug stream | `host/fpga_test.py --debug`: the board captures `uo_out[7]` (PIO and DMA) over 8 s of speech | all 10,306 bytes the reference model predicts, the same |
+| Weight banks | banks 1 and 2 programmed with thresholds 1,500 and 14,000, bank 0 left at 6,144, bank 3 erased | each bank accepts exactly what the reference model accepts with that bank's threshold; the erased bank accepts nothing |
+| Game | `host/game_test.py` plays it: watches the LEDs and the tone, answers with test-set words | rounds answered, a wrong color gives the buzz and the right score, "on" restarts, "off" stops; sequences differ from game to game |
+
+`make -C test game` runs the game alone against a player in the testbench (96,351 checks).
+
 **At gate level** (`make -C test gl`): the hardened netlist with the SRAM macro's own model,
 against the RTL, comparing every write to the RAM and every change of the outputs.
 
@@ -369,6 +438,9 @@ delay cells, which had been landing in setup-critical paths.
   meaningless.
 - **Word length.** An output column sees about 0.4 seconds and the running score spans about
   0.6, so the design suits short words, not phrases.
+- **The game needs a patient player.** A color that is missed, followed by one that is heard,
+  ends the game, and about one word in four is missed at a natural pace. Waiting for each
+  LED flash avoids it.
 - **Slew warnings** remain at the slow corner; timing passes with them.
 - **The SRAM macro** has no silicon history that I know of on this shuttle's flow; its
   layout passes DRC and LVS here.
@@ -384,7 +456,8 @@ delay cells, which had been landing in setup-critical paths.
 | `tv/hw.py` | RAM and flash layout, the flash image, the streaming reference model |
 | `train.py`, `train_stream.py` | training on one-second clips, and for the chip's decision rule |
 | `tools/` | corpus extraction, the sequence test, these diagrams, the social preview |
-| `test/` | the testbench, `check.py`, and the stored case in `ci/` |
+| `test/` | the testbench, `check.py`, the stored case in `ci/`, the game's own testbench |
+| `host/` | the FPGA tests (`fpga_test.py`, `game_test.py`) and the live microphone stream (`live.py`) |
 | `harden/` | the local LibreLane flow for the 3x4 block |
 | `local_build/` | the GDS, LEF and netlist the `gds` workflow publishes |
 | `docs/` | this document, `info.md` for the datasheet, the diagrams as text (`tv_*.txt`) and images |

@@ -91,9 +91,12 @@ other: every band level, layer output, score, LED state and accepted class has t
 | `ui_in[0]` | microphone data (I2S SD) |
 | `ui_in[1]` | what `uo_out[6:2]` shows: 0 the LEDs, 1 the class of the last word |
 | `ui_in[3:2]` | microphone gain: 0 x1, 1 x4, 2 x16, 3 x64 |
+| `ui_in[4]` | game mode: a memory game played by voice (say "on", then say the colors back) |
+| `ui_in[5]` | debug stream: band levels and scores on `uo_out[7]`, 115200 baud |
+| `ui_in[7:6]` | weight bank: which 64 KB of the flash holds the header and weights |
 | `uo_out[0]`, `uo_out[1]` | microphone SCK (clk/16) and WS (clk/1024) |
 | `uo_out[6:2]` | five LEDs; or the class number on `[5:2]` and "there has been one" on `[6]` |
-| `uo_out[7]` | changes level every time a word is accepted |
+| `uo_out[7]` | changes level every time a word is accepted; the game's tone; the debug stream |
 | `uio` | QSPI flash on the Tiny Tapeout QSPI PMOD pinout |
 
 The clock is 16.384 MHz. The microphone is an I2S slave such as the MSM261S4030H0.
