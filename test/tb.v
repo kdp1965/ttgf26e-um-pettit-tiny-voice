@@ -2,7 +2,7 @@
 // The whole design with a model of the I2S microphone (samples.hex) and of
 // the QSPI flash (flash.hex).  Everything the reference model can predict is
 // written to trace.txt: band levels (F), layer outputs (L), scores (S) and the
-// LEDs (D).  test/check.py makes the inputs and compares the trace.
+// LEDs and the last class accepted (D).  test/check.py makes the inputs and compares the trace.
 `default_nettype none
 `timescale 1ns / 1ps
 
@@ -66,18 +66,20 @@ module tb;
 
   // ---- the trace ----
   integer f, j;
-  reg dec_d = 1'b0;
+  reg dec_d = 1'b0, act_d = 1'b0;
   always @(posedge clk) begin
     if (dut.fe.st == 4'd9 && dut.fe.idx == 4'd6 && dut.fe.m_req && dut.fe.m_grant) $fdisplay(f, "F %0d %0d", dut.fe.band, dut.fe.level);
     if (dut.eng.st == 4'd6)
       $fdisplay(f, "L %0d %0d %0d", dut.eng.L, dut.eng.o, (dut.eng.L == dut.eng.TV_NL - 1) ? dut.eng.acc : $signed({16'd0, dut.eng.relu}));
     if (dut.eng.st == 4'd9) begin
       $fwrite(f, "S");
-      for (j = 0; j < 9; j = j + 1) $fwrite(f, " %0d", dut.eng.score[j]);
+      for (j = 0; j <= dut.eng.ncls_m1; j = j + 1) $fwrite(f, " %0d", dut.eng.score[j]);
       $fwrite(f, "\n");
     end
     dec_d <= (dut.eng.st == 4'd9);
-    if (dec_d) $fdisplay(f, "D %0d", uo[6:2]);
+    if (dec_d && dut.eng.st == 4'd0) $fdisplay(f, "D %0d %0d", dut.eng.leds, dut.eng.lastk);
+    if (dut.eng.st == 4'd14 && dut.eng.f_valid) act_d <= 1'b1;
+    if (act_d) begin act_d <= 1'b0; $fdisplay(f, "D %0d %0d", dut.eng.leds, dut.eng.lastk); end
   end
 
   initial begin

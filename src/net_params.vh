@@ -1,7 +1,6 @@
 // Written by tv/hw.py from the trained network: do not edit.
-// 6 layers, 880 bytes of RAM, 53458 bytes of flash
+// 6 layers, 880 bytes of RAM, 53490 bytes of flash
 localparam TV_NL = 6;
-localparam [23:0] TV_THRESHOLD = 24'd6144;
 localparam [9:0] TV_FE_BASE = 10'd880;   // the front end's filter state: 16 bands x 9 bytes
 function [6:0] tv_cin(input [2:0] l);
   case (l)
@@ -60,12 +59,12 @@ function [9:0] tv_ibase(input [2:0] l);
 endfunction
 function [23:0] tv_fbase(input [2:0] l);
   case (l)
-    3'd0: tv_fbase = 24'd0;
-    3'd1: tv_fbase = 24'd3200;
-    3'd2: tv_fbase = 24'd15616;
-    3'd3: tv_fbase = 24'd28032;
-    3'd4: tv_fbase = 24'd40448;
-    3'd5: tv_fbase = 24'd52864;
+    3'd0: tv_fbase = 24'd32;
+    3'd1: tv_fbase = 24'd3232;
+    3'd2: tv_fbase = 24'd15648;
+    3'd3: tv_fbase = 24'd28064;
+    3'd4: tv_fbase = 24'd40480;
+    3'd5: tv_fbase = 24'd52896;
     default: tv_fbase = 24'd0;
   endcase
 endfunction

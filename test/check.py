@@ -1,6 +1,7 @@
 """check.py WEIGHTS.npz [frames]   Runs the RTL on a test clip and compares
 every band level, layer output, score and LED state with the reference model.
-Run from test/ with iverilog on the PATH.   check.py --random makes weights."""
+Run from test/ with iverilog on the PATH.   check.py --random[=CLASSES] makes
+random weights, a low threshold and a mix of LED actions."""
 import os, subprocess, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import numpy as np
@@ -8,14 +9,18 @@ from tv import frontend, hw
 
 here = os.path.dirname(os.path.abspath(__file__))
 frames = int(sys.argv[2]) if len(sys.argv) > 2 else 50
-if sys.argv[1] == "--random":
+actions = None
+if sys.argv[1].startswith("--random"):
+    ncls = int(sys.argv[1].split("=")[1]) if "=" in sys.argv[1] else 9
     rng = np.random.default_rng(3)
-    spec = [(64, 16, 3, 1), (64, 64, 3, 2), (64, 64, 3, 1), (64, 64, 3, 2), (64, 64, 3, 2), (9, 64, 1, 1)]
+    spec = [(64, 16, 3, 1), (64, 64, 3, 2), (64, 64, 3, 1), (64, 64, 3, 2), (64, 64, 3, 2), (ncls, 64, 1, 1)]
     layers = [(rng.integers(-24, 25, (co, ci, k)).astype(np.int8), rng.integers(-3000, 3000, co).astype(np.int16), s, 1) for co, ci, k, s in spec]
+    hw.set_threshold(2000)
+    actions = [int(v) for v in rng.integers(0, 128, 16)]
 else:
     layers = hw.load_layers(sys.argv[1])
 open(os.path.join(here, "..", "src", "net_params.vh"), "w").write(hw.params_vh(layers))
-open(os.path.join(here, "flash.hex"), "w").write("\n".join("%02x" % v for v in hw.flash_image(layers)) + "\n")
+open(os.path.join(here, "flash.hex"), "w").write("\n".join("%02x" % v for v in hw.flash_image(layers, actions=actions)) + "\n")
 
 # the clip: speech from the test set, several clips one after the other, loud
 d = np.load(os.path.join(here, "..", "data", "cache", "audio_test.npz"))
@@ -27,7 +32,7 @@ open(os.path.join(here, "samples.hex"), "w").write("\n".join("%04x" % (int(v) & 
 
 # the reference: the chip sees one zero sample first
 feats = frontend.features_ref([0] + [int(v) for v in x])
-ref = hw.Stream(layers)
+ref = hw.Stream(layers, actions=actions)
 exp = []
 for fr in feats:
     exp += ["F %d %d" % (k, v) for k, v in enumerate(fr)]
@@ -37,7 +42,7 @@ for fr in feats:
         if item[0] == "L":
             exp += ["L %d %d %d" % (item[1], o, v) for o, v in enumerate(item[2])]
         else:
-            exp += ["S " + " ".join(str(v) for v in item[1]), "D %d" % item[3]]
+            exp += ["S " + " ".join(str(v) for v in item[1]), "D %d %d" % (item[3], item[4])]
 
 gl = os.environ.get("GATES") == "yes"
 src = ["../src/tt_um_pettit_tiny_voice.v", "../src/tv_frontend.v", "../src/tv_flash.v", "../src/tv_engine.v", "../src/tv_ram.v"]
@@ -49,7 +54,7 @@ kinds = {k: sum(1 for l in exp if l[0] == k) for k in "FLSD"}
 bad = next((i for i, (a, b) in enumerate(zip(got, exp)) if a != b), None)
 if bad is None and len(got) == len(exp):
     print("the same: %d lines (%d band levels, %d layer outputs, %d score updates) over %d frames" % (len(exp), kinds["F"], kinds["L"], kinds["S"], len(feats)))
-    print("LEDs over time:", " ".join(l[2:] for l in exp if l[0] == "D"))
+    print("LEDs and last class over time:", " ".join(l[2:].replace(" ", "/") for l in exp if l[0] == "D"))
 else:
     print("DIFFERENT: %d lines from the RTL, %d expected; first difference at line %s" % (len(got), len(exp), bad))
     if bad is not None:

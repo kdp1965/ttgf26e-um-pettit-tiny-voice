@@ -10,8 +10,17 @@ RAM: for every layer a buffer of K columns of its input (K = kernel size),
 used as a ring: `wp` is the slot the next column is written to, which is
 also the oldest column once it has been advanced.
 
-Flash, per layer, per output o: bias (2 bytes, low first), then for each
-kernel tap (oldest column first) the weights of every input channel.
+Flash: a 32-byte header, then per layer, per output o: bias (2 bytes, low
+first), then for each kernel tap (oldest column first) the weights of every
+input channel.  The header is what makes one chip serve any word set:
+
+    0..2    the threshold, low byte first: a word is accepted when its score
+            beats silence (class 0) and unknown (class 1) by more than this
+    3       the number of classes - 1 (classes 2 and up are words; 16 at most)
+    4..15   0
+    16..31  per class, what accepting it does to the five LEDs: bits 4..0 are
+            a mask, bits 6..5 say what to do with it: 0 turn those on, 1 turn
+            those off, 2 show exactly those, 3 toggle those
 
 Scores: s[c] = s[c] - (s[c] >> 2) + score[c] every time the last layer runs
 (a leaky sum over about the last four columns), instead of the plain sum over
@@ -22,6 +31,11 @@ import numpy as np
 from . import frontend
 
 SHIFT = 6
+HEADER = 32
+MAX_CLASSES = 16
+ON, OFF, SHOW, TOGGLE = 0, 1, 2, 3
+# the colour words: silence, unknown, red, green, blue, yellow, white, on, off
+COLOUR_ACTIONS = [0, 0] + [(ON << 5) | (1 << i) for i in range(5)] + [(SHOW << 5) | 0x1F, (SHOW << 5) | 0x00]
 THRESHOLD = 4096          # a keyword must beat silence and unknown by this much (in score units);
                           # load_layers replaces it with the one saved with the weights
 
@@ -41,7 +55,7 @@ def load_layers(path):
 
 def layout(layers):
     """Per layer: dict(cin, cout, k, stride, ibase, fbase); and the totals."""
-    out, ram, flash = [], 0, 0
+    out, ram, flash = [], 0, HEADER
     for (w, b, s, d) in layers:
         co, ci, k = w.shape
         assert d == 1, "the RTL has no dilation"
@@ -51,8 +65,14 @@ def layout(layers):
     return out, ram, flash
 
 
-def flash_image(layers):
-    img = bytearray()
+def flash_image(layers, threshold=None, actions=None):
+    ncls = layers[-1][0].shape[0]
+    assert 3 <= ncls <= MAX_CLASSES
+    actions = list(COLOUR_ACTIONS if actions is None else actions)
+    actions = (actions + [0] * MAX_CLASSES)[:MAX_CLASSES]
+    thr = THRESHOLD if threshold is None else int(threshold)
+    img = bytearray(thr.to_bytes(3, "little") + bytes([ncls - 1]) + bytes(12) + bytes(actions))
+    assert len(img) == HEADER
     for (w, b, s, d) in layers:
         co, ci, k = w.shape
         for o in range(co):
@@ -73,7 +93,7 @@ def params_vh(layers):
     t = "// Written by tv/hw.py from the trained network: do not edit.\n"
     t += "// %d layers, %d bytes of RAM, %d bytes of flash\n" % (nl, ram, flash)
     assert ram + 144 <= 1024, "no room for the 144 bytes of filter state"
-    t += "localparam TV_NL = %d;\nlocalparam [23:0] TV_THRESHOLD = 24'd%d;\n" % (nl, THRESHOLD)
+    t += "localparam TV_NL = %d;\n" % nl
     t += "localparam [9:0] TV_FE_BASE = 10'd%d;   // the front end's filter state: 16 bands x 9 bytes\n" % ram
     t += fn("tv_cin", 7, "cin", lambda v: v - 1) + fn("tv_cout", 7, "cout", lambda v: v - 1)
     t += fn("tv_k3", 1, "k", lambda v: int(v == 3)) + fn("tv_s2", 1, "stride", lambda v: int(v == 2))
@@ -88,8 +108,10 @@ def params_vh(layers):
 
 class Stream:
     """The reference: feed one column of 16 band levels per call."""
-    def __init__(self, layers):
+    def __init__(self, layers, threshold=None, actions=None):
         self.layers = layers
+        self.threshold = THRESHOLD if threshold is None else int(threshold)
+        self.actions = (list(COLOUR_ACTIONS if actions is None else actions) + [0] * MAX_CLASSES)[:MAX_CLASSES]
         self.lay, self.ram_size, _ = layout(layers)
         self.ram = [0] * 1024
         n = len(layers)
@@ -99,7 +121,7 @@ class Stream:
         self.armed = True
         self.lastk = 0           # the last word accepted
         self.leds = 0
-        self.log = []            # ("L", layer, [outputs]) and ("S", [scores], detected)
+        self.log = []            # ("L", layer, [outputs]) and ("S", [scores], accepted class, leds, last class)
 
     def frame(self, feat):
         lay = self.lay
@@ -137,22 +159,18 @@ class Stream:
         bg = max(s[0], s[1])
         kw = max(range(2, len(s)), key=lambda i: (s[i], -i))      # the first of equal ones
         hit = 0
-        if s[kw] - bg > THRESHOLD:
+        if s[kw] - bg > self.threshold:
             # once per utterance: again only after the scores have fallen
             # back, or when a different word takes over
             if self.armed or kw != self.lastk:
                 hit = kw
                 self.lastk = kw
-                if kw <= 6:
-                    self.leds |= 1 << (kw - 2)
-                elif kw == 7:
-                    self.leds = 0x1F
-                else:
-                    self.leds = 0
+                op, mask = self.actions[kw] >> 5 & 3, self.actions[kw] & 0x1F
+                self.leds = [self.leds | mask, self.leds & ~mask, mask, self.leds ^ mask][op]
             self.armed = False
         elif s[kw] <= bg:
             self.armed = True
-        self.log.append(("S", list(s), hit, self.leds))
+        self.log.append(("S", list(s), hit, self.leds, self.lastk))
 
 
 def wrap24(v):
@@ -166,6 +184,7 @@ if __name__ == "__main__":
     lay, ram, flash = layout(layers)
     open(os.path.join(root, "src", "net_params.vh"), "w").write(params_vh(layers))
     img = flash_image(layers)
+    print("threshold %d, %d classes" % (THRESHOLD, layers[-1][0].shape[0]))
     open(os.path.join(root, "test", "flash.hex"), "w").write("\n".join("%02x" % v for v in img) + "\n")
     open(os.path.join(root, "test", "flash.bin"), "wb").write(img)
     for i, L in enumerate(lay):

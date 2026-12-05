@@ -7,6 +7,12 @@
 // The RAM is shared with the front end.  The engine asks for it (`r_req`)
 // only in the clock before a flash byte arrives, to read, and when it writes
 // an output; the front end has every other clock.
+//
+// The flash starts with a header (tv/hw.py): the threshold and the number of
+// classes, read again every time the last layer is about to run, and a byte
+// per class saying what accepting it does to the LEDs, read when a word is
+// accepted.  So the word set, the threshold and what the LEDs do all come
+// with the weights.
 `default_nettype none
 
 module tv_engine (
@@ -30,12 +36,22 @@ module tv_engine (
     input  wire [7:0]  r_rdata,
     // the result
     output reg  [4:0]  leds,
+    output reg  [3:0]  lastk,       // the class of the last word accepted (0: none yet)
     output reg         heard
 );
   `include "net_params.vh"
 
   localparam S_IDLE = 4'd0, S_CHECK = 4'd1, S_START = 4'd2, S_BIAS0 = 4'd3, S_BIAS1 = 4'd4,
-             S_W = 4'd5, S_OUT = 4'd6, S_FIN = 4'd7, S_ADV = 4'd8, S_DECIDE = 4'd9, S_WAIT = 4'd10;
+             S_W = 4'd5, S_OUT = 4'd6, S_FIN = 4'd7, S_ADV = 4'd8, S_DECIDE = 4'd9, S_WAIT = 4'd10,
+             S_HDR = 4'd11, S_HDRB = 4'd12, S_ACT = 4'd13, S_ACTB = 4'd14, S_CMP = 4'd15;
+  // The scores are a ring of 16 that turns once per class, so that the one
+  // in hand is always score[0]; after the last class it turns on (`rot`)
+  // until it is back where it started.
+  reg signed [23:0] s_reg;            // the score just updated, for the comparisons a clock later
+  reg [3:0] rot;
+  reg [23:0] thr;                     // from the flash header
+  reg [3:0] ncls_m1;
+  reg [1:0] hb;
   reg [3:0] st;
   reg [2:0] L;
   reg [6:0] o, ch;
@@ -47,11 +63,10 @@ module tv_engine (
   reg pend;
   reg [7:0] pend_val;
   reg [6:0] pend_o;
-  reg signed [23:0] score[0:8];
+  reg signed [23:0] score[0:15];
   reg signed [23:0] bg, kw;
   reg [3:0] kwi;
   reg armed;
-  reg [3:0] lastk;                    // the last word accepted
   reg [7:0] w_r, a_r;                 // a weight and its input, one clock before they are added
   reg mac;
 
@@ -59,7 +74,7 @@ module tv_engine (
   wire last_layer = (L == TV_NL - 1);
   wire k3 = tv_k3(L);
   wire [6:0] cin = tv_cin(L);
-  wire [6:0] cout = tv_cout(L);
+  wire [6:0] cout = last_layer ? {3'd0, ncls_m1} : tv_cout(L);
 
   function [1:0] inc3(input [1:0] v);
     inc3 = (v == 2'd2) ? 2'd0 : v + 2'd1;
@@ -89,6 +104,7 @@ module tv_engine (
   wire [7:0] relu = acc[23] ? 8'd0 : (|shifted[22:8]) ? 8'd255 : shifted[7:0];
   wire signed [23:0] s_new = score[0] - (score[0] >>> 2) + acc;
   wire signed [24:0] margin = {kw[23], kw} - {bg[23], bg};
+  wire accept = margin > $signed({1'b0, thr});
 
   integer i;
   always @(posedge clk) begin
@@ -100,7 +116,7 @@ module tv_engine (
     if (!rst_n) begin
       st <= S_IDLE; L <= 3'd0; par <= 8'd0; pend <= 1'b0; leds <= 5'd0; armed <= 1'b1; lastk <= 4'd0;
       for (i = 0; i < 8; i = i + 1) wp[i] <= 2'd0;
-      for (i = 0; i < 9; i = i + 1) score[i] <= 24'sd0;
+      for (i = 0; i < 16; i = i + 1) score[i] <= 24'sd0;
     end else begin
       case (st)
         S_IDLE: if (frame_tick) begin
@@ -112,7 +128,22 @@ module tv_engine (
           if (tv_s2(L)) begin
             par[L] <= ~par[L];
             st <= par[L] ? S_START : S_IDLE;      // every second input column
-          end else st <= S_START;
+          end else st <= last_layer ? S_HDR : S_START;
+        end
+        S_HDR: begin                              // the header: threshold and number of classes
+          f_start <= 1'b1;
+          f_addr <= 24'd0;
+          hb <= 2'd0;
+          st <= S_HDRB;
+        end
+        S_HDRB: if (f_valid) begin
+          hb <= hb + 2'd1;
+          case (hb)
+            2'd0: thr[7:0] <= f_data;
+            2'd1: thr[15:8] <= f_data;
+            2'd2: thr[23:16] <= f_data;
+            default: begin ncls_m1 <= f_data[3:0]; f_stop <= 1'b1; st <= S_START; end
+          endcase
         end
         S_START: begin
           f_start <= 1'b1;
@@ -140,20 +171,34 @@ module tv_engine (
         S_WAIT: st <= S_OUT;             // the last product is added in this clock
         S_OUT: begin
           if (last_layer) begin
-            for (i = 0; i < 8; i = i + 1) score[i] <= score[i+1];
-            score[8] <= s_new;
-            if (o == 7'd0) bg <= s_new;
-            else if (o == 7'd1) begin if (s_new > bg) bg <= s_new; end
-            else if (o == 7'd2 || s_new > kw) begin kw <= s_new; kwi <= o[3:0]; end
+            for (i = 0; i < 15; i = i + 1) score[i] <= score[i+1];
+            score[15] <= s_new;
+            s_reg <= s_new;
+            if (o == cout) f_stop <= 1'b1;
+            st <= S_CMP;
           end else begin
             pend <= 1'b1; pend_val <= relu; pend_o <= o;
+            if (o == cout) begin f_stop <= 1'b1; st <= S_FIN; end
+            else begin o <= o + 7'd1; st <= S_BIAS0; end
           end
-          if (o == cout) begin f_stop <= 1'b1; st <= S_FIN; end
+        end
+        S_CMP: begin                              // the best of silence and unknown, the best word
+          if (o == 7'd0) bg <= s_reg;
+          else if (o == 7'd1) begin if (s_reg > bg) bg <= s_reg; end
+          else if (o == 7'd2 || s_reg > kw) begin kw <= s_reg; kwi <= o[3:0]; end
+          rot <= 4'd15 - ncls_m1;
+          if (o == cout) st <= S_FIN;
           else begin o <= o + 7'd1; st <= S_BIAS0; end
         end
         S_FIN: begin
           pend <= 1'b0;
-          st <= last_layer ? S_DECIDE : S_ADV;
+          if (!last_layer) st <= S_ADV;
+          else if (rot == 4'd0) st <= S_DECIDE;
+          else begin                              // turn the ring past the classes not in use
+            for (i = 0; i < 15; i = i + 1) score[i] <= score[i+1];
+            score[15] <= score[0];
+            rot <= rot - 4'd1;
+          end
         end
         S_ADV: begin
           wp[Ln] <= tv_k3(Ln) ? inc3(wp[Ln]) : 2'd0;
@@ -161,18 +206,31 @@ module tv_engine (
           st <= S_CHECK;
         end
         S_DECIDE: begin
-          if (margin > $signed({1'b0, TV_THRESHOLD})) begin
+          st <= S_IDLE;
+          if (accept) begin
             // once per utterance: again only after the scores have fallen
             // back, or when a different word takes over
             if (armed || kwi != lastk) begin
               heard <= 1'b1;
               lastk <= kwi;
-              if (kwi <= 4'd6) leds <= leds | (5'd1 << (kwi - 4'd2));   // a colour: that one on
-              else if (kwi == 4'd7) leds <= 5'b11111;                    // "on"
-              else leds <= 5'b00000;                                     // "off"
+              st <= S_ACT;
             end
             armed <= 1'b0;
           end else if (margin <= 25'sd0) armed <= 1'b1;
+        end
+        S_ACT: begin                              // what this class does to the LEDs
+          f_start <= 1'b1;
+          f_addr <= {20'h00001, lastk};
+          st <= S_ACTB;
+        end
+        S_ACTB: if (f_valid) begin
+          case (f_data[6:5])
+            2'd0: leds <= leds | f_data[4:0];
+            2'd1: leds <= leds & ~f_data[4:0];
+            2'd2: leds <= f_data[4:0];
+            default: leds <= leds ^ f_data[4:0];
+          endcase
+          f_stop <= 1'b1;
           st <= S_IDLE;
         end
         default: st <= S_IDLE;

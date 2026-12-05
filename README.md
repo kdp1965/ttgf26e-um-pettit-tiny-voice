@@ -57,3 +57,37 @@ python -m tv.data audio
 python -m tv.data features
 python train.py --arch strided # -> runs/strided/weights.npz, report.json
 ```
+
+## The chip
+
+`src/` is the RTL, `tv/hw.py` its reference model, and `test/check.py` runs one against the
+other: every band level, layer output, score, LED state and accepted class has to be equal.
+
+| Pin | Use |
+|---|---|
+| `ui_in[0]` | microphone data (I2S SD) |
+| `ui_in[1]` | what `uo_out[6:2]` shows: 0 the LEDs, 1 the class of the last word |
+| `uo_out[0]`, `uo_out[1]` | microphone SCK (clk/16) and WS (clk/1024) |
+| `uo_out[6:2]` | five LEDs; or the class number on `[5:2]` and "there has been one" on `[6]` |
+| `uo_out[7]` | changes level every time a word is accepted |
+| `uio` | QSPI flash on the Tiny Tapeout QSPI PMOD pinout |
+
+The clock is 16.384 MHz. The microphone is an I2S slave such as the MSM261S4030H0.
+
+Nothing in the chip knows which words it listens for. The flash holds a 32-byte header and
+then the weights (`python -m tv.hw runs/<name>/weights.npz` writes `test/flash.bin`):
+
+| Bytes | Meaning |
+|---|---|
+| 0..2 | the threshold, low byte first: a word is accepted when its score beats silence (class 0) and unknown (class 1) by more than this |
+| 3 | the number of classes minus one; classes 2 and up are words, 16 classes at most |
+| 4..15 | zero |
+| 16..31 | per class, what accepting it does to the LEDs: bits 4..0 a mask, bits 6..5 what to do with it (0 turn those on, 1 turn those off, 2 show exactly those, 3 toggle those) |
+
+What is fixed in the chip is the shape of the network (16 bands in, five layers of 64
+channels) and the front end. A word is accepted once per utterance: again only after the
+scores have fallen back, or when a different word takes over.
+
+`harden/` is the local LibreLane harden for a 3x4 gf180mcu block with two of the foundry's
+512 x 8 SRAM macros (`make harden TAG=h1`). The RAM holds the network's column history
+(880 bytes) and the front end's filter state (144 bytes).
