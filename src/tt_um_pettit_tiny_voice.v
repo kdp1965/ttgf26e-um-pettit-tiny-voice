@@ -35,6 +35,13 @@
 //                color of each pixel)
 //   bit 2        the debug stream is on uo_out[3], so that uo_out[7] keeps
 //                the strobe or the tone
+//   bit 3        in the game, a color the player says right sounds its tone
+//
+// After every reset the RAM is tested for 1.4 ms (tv_bist) before anything
+// else runs.  If the test finds a fault, the class view (ui_in[1] high)
+// shows class 15 without its "there has been one" bit, 01111 on
+// uo_out[6:2], until the first word is accepted; the debug stream's first
+// packet has the details.
 //
 // The clock is 16.384 MHz (1024 clocks per 16 kHz sample).  It must not be
 // below 16.0 MHz: the microphone's SCK, clk/16, has to stay at or above 1 MHz.
@@ -45,6 +52,7 @@
 //   tv_engine     the network: RAM and flash -> scores -> accepted words, LEDs
 //   tv_flash      the flash as a stream of bytes
 //   tv_ram        1 KB shared by the front end and the engine
+//   tv_bist       the test of that RAM, run after every reset
 //   tv_game       the memory game played by voice (ui_in[4])
 //   tv_debug      band levels and scores as a serial stream (ui_in[5])
 //   tv_display    the word or the scores on an I2C display
@@ -73,6 +81,10 @@ module tt_um_pettit_tiny_voice (
   always @(posedge clk) rst_sync <= {rst_sync[0], rst_n};
 
   wire        rst_s = rst_sync[1] & rst_n;
+
+  // The RAM test runs first; everything else is held in reset until it is over
+  wire        bist_done;
+  wire        rst_c = rst_s & bist_done;
 
   // ---------------------------------------------------------------------
   // Between the blocks
@@ -117,11 +129,11 @@ module tt_um_pettit_tiny_voice (
   wire        noise;
   wire [4:0]  game_leds;
   wire        game_tone;
-  wire [4:0]  game_score;
-  wire [4:0]  game_best;
+  wire [7:0]  game_score;
+  wire [7:0]  game_best;
 
   // Engine -> display, and the display's and the pixels' lines
-  wire [2:0]  cfg;
+  wire [3:0]  cfg;
   wire [7:0]  lvl_r;
   wire [7:0]  lvl_g;
   wire [7:0]  lvl_b;
@@ -137,6 +149,7 @@ module tt_um_pettit_tiny_voice (
   wire        cfg_display = cfg[0];
   wire        cfg_pixels  = cfg[1];
   wire        cfg_dbg_pin = cfg[2];
+  wire        cfg_echo    = cfg[3];
 
   // Engine <-> debug stream, and its RAM reads
   wire        decided;
@@ -146,6 +159,16 @@ module tt_um_pettit_tiny_voice (
   wire        d_req;
   wire [9:0]  d_addr;
   wire        dbg_tx;
+
+  // The RAM test's use of the RAM, and its result
+  wire        b_en;
+  wire        b_we;
+  wire [9:0]  b_addr;
+  wire [7:0]  b_wdata;
+  wire        bist_fail;
+  wire [15:0] bist_errs;
+  wire [9:0]  bist_first;
+  wire [7:0]  bist_mask;
 
   // The mode pins
   wire        game_mode  = ui_in[4];
@@ -165,7 +188,7 @@ module tt_um_pettit_tiny_voice (
   // ---------------------------------------------------------------------
   tv_frontend fe (
       .clk       (clk),
-      .rst_n     (rst_s),
+      .rst_n     (rst_c),
       .sd        (ui_in[0]),
       .gain      (ui_in[3:2]),
       .sck       (mic_sck),
@@ -182,7 +205,7 @@ module tt_um_pettit_tiny_voice (
 
   tv_engine eng (
       .clk       (clk),
-      .rst_n     (rst_s),
+      .rst_n     (rst_c),
       .feat_base (feat_base),
       .frame_tick(frame_tick),
       .f_start   (f_start),
@@ -219,7 +242,7 @@ module tt_um_pettit_tiny_voice (
 
   tv_flash fl (
       .clk  (clk),
-      .rst_n(rst_s),
+      .rst_n(rst_c),
       .start(f_start),
       .addr ({6'd0, bank, f_addr[15:0]}),     // the header and weights fit in 64 KB
       .stop (f_stop),
@@ -233,23 +256,40 @@ module tt_um_pettit_tiny_voice (
       .din  ({uio_in[5], uio_in[4], uio_in[2], uio_in[1]})
   );
 
-  // The engine has the RAM whenever it asks; the front end waits for the
-  // engine, and the debug stream (which only reads) for both
+  tv_bist bist (
+      .clk    (clk),
+      .rst_n  (rst_s),
+      .done   (bist_done),
+      .r_en   (b_en),
+      .r_we   (b_we),
+      .r_addr (b_addr),
+      .r_wdata(b_wdata),
+      .r_rdata(r_rdata),
+      .fail   (bist_fail),
+      .errs   (bist_errs),
+      .first  (bist_first),
+      .mask   (bist_mask)
+  );
+
+  // Until its test is over the RAM is the test's.  Then the engine has it
+  // whenever it asks; the front end waits for the engine, and the debug
+  // stream (which only reads) for both.
   tv_ram ram (
       .clk  (clk),
-      .en   (e_req | m_req | d_req),
-      .addr (e_req ? e_addr  : m_req ? m_addr  : d_addr),
-      .we   (e_req ? e_we    : m_req ? m_we    : 1'b0),
-      .wdata(e_req ? e_wdata : m_wdata),
+      .en   (!bist_done ? b_en    : e_req | m_req | d_req),
+      .addr (!bist_done ? b_addr  : e_req ? e_addr  : m_req ? m_addr  : d_addr),
+      .we   (!bist_done ? b_we    : e_req ? e_we    : m_req ? m_we    : 1'b0),
+      .wdata(!bist_done ? b_wdata : e_req ? e_wdata : m_wdata),
       .rdata(r_rdata)
   );
 
   // The microphone's data bit stirs the game's random numbers too
   tv_game game (
       .clk       (clk),
-      .rst_n     (rst_s),
+      .rst_n     (rst_c),
       .en        (game_mode),
       .frame_tick(frame_tick),
+      .echo      (cfg_echo),
       .act_valid (act_valid),
       .act_op    (act_op),
       .act_mask  (act_mask),
@@ -262,7 +302,7 @@ module tt_um_pettit_tiny_voice (
 
   tv_debug dbg (
       .clk       (clk),
-      .rst_n     (rst_s),
+      .rst_n     (rst_c),
       .en        (debug_mode),
       .frame_tick(frame_tick),
       .feat_base (feat_base),
@@ -272,6 +312,10 @@ module tt_um_pettit_tiny_voice (
       .dbg_score (dbg_score),
       .lastk     (lastk),
       .leds      (leds),
+      .bist_fail (bist_fail),
+      .bist_errs (bist_errs),
+      .bist_first(bist_first),
+      .bist_mask (bist_mask),
       .d_req     (d_req),
       .d_addr    (d_addr),
       .d_grant   (d_req & ~e_req & ~m_req),
@@ -281,7 +325,7 @@ module tt_um_pettit_tiny_voice (
 
   tv_display disp (
       .clk       (clk),
-      .rst_n     (rst_s),
+      .rst_n     (rst_c),
       .en        (cfg_display),
       .frame_tick(frame_tick),
       .game_mode (game_mode),
@@ -297,7 +341,7 @@ module tt_um_pettit_tiny_voice (
   // The pixels show the LEDs whatever uo_out[6:2] is showing
   tv_pixels pixels (
       .clk       (clk),
-      .rst_n     (rst_s),
+      .rst_n     (rst_c),
       .en        (cfg_pixels),
       .frame_tick(frame_tick),
       .leds      (game_mode ? game_leds : leds),
@@ -321,7 +365,9 @@ module tt_um_pettit_tiny_voice (
 
   // The LEDs, or the class of the last word and "there has been one"; in
   // game mode, the game's LEDs
-  wire [4:0]  view = game_mode ? game_leds : ui_in[1] ? {|lastk, lastk} : leds;
+  // (a RAM that failed its test shows as class 15, not valid, until a word is heard)
+  wire [4:0]  cls  = (bist_fail && lastk == 4'd0) ? 5'b01111 : {|lastk, lastk};
+  wire [4:0]  view = game_mode ? game_leds : ui_in[1] ? cls : leds;
 
   // The debug stream has uo_out[7], or uo_out[3] if the flash says so
   wire        dbg7 = debug_mode & ~cfg_dbg_pin;

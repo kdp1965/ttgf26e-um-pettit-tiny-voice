@@ -42,9 +42,9 @@ module tv_display (
     input  wire       lbl_valid,     // one clock: lbl_data is its next byte (16 in all)
     input  wire [7:0] lbl_data,
 
-    // The game's scores
-    input  wire [4:0] score,
-    input  wire [4:0] best,
+    // The game's scores, two decimal digits each (tens in the high half)
+    input  wire [7:0] score,
+    input  wire [7:0] best,
 
     output reg        scl,
     output reg        sda
@@ -115,15 +115,6 @@ module tv_display (
   // The scores as digits
   // ---------------------------------------------------------------------
 
-  // 0..31 as tens and ones
-  function [3:0] tens(input [4:0] v);
-    tens = (v >= 5'd30) ? 4'd3 : (v >= 5'd20) ? 4'd2 : (v >= 5'd10) ? 4'd1 : 4'd0;
-  endfunction
-
-  function [3:0] ones(input [4:0] v);
-    ones = (v >= 5'd30) ? v - 5'd30 : (v >= 5'd20) ? v - 5'd20 : (v >= 5'd10) ? v - 5'd10 : v[3:0];
-  endfunction
-
   // A digit as segments: A to F as on a 7-segment display, and both halves
   // of the middle bar (G1, G2)
   function [14:0] digit(input [3:0] d);
@@ -142,8 +133,8 @@ module tv_display (
   endfunction
 
   // A number's tens digit is blank when it is zero
-  function [14:0] tens_digit(input [4:0] v);
-    tens_digit = (v < 5'd10) ? 15'd0 : digit(tens(v));
+  function [14:0] tens_digit(input [7:0] v);
+    tens_digit = (v[7:4] == 4'd0) ? 15'd0 : digit(v[7:4]);
   endfunction
 
   // ---------------------------------------------------------------------
@@ -159,9 +150,9 @@ module tv_display (
     else
       case (place)
         2'd0:    cur = tens_digit(best);
-        2'd1:    cur = digit(ones(best)) | 15'h4000;
+        2'd1:    cur = digit(best[3:0]) | 15'h4000;
         2'd2:    cur = tens_digit(score);
-        default: cur = digit(ones(score));
+        default: cur = digit(score[3:0]);
       endcase
   end
 

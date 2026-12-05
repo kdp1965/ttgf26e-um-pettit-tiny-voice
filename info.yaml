@@ -18,6 +18,7 @@ project:
     - "tv_debug.v"
     - "tv_display.v"
     - "tv_pixels.v"
+    - "tv_bist.v"
 pinout:
   ui[0]: "MIC_SD"
   ui[1]: "OUT_MODE (0 LEDs, 1 class number)"

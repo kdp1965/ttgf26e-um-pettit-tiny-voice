@@ -20,7 +20,8 @@ class.  The header is what makes one chip serve any word set:
             beats silence (class 0) and unknown (class 1) by more than this
     3       the number of classes - 1 (classes 2 and up are words; 16 at most)
     4       configuration: A0h + bit 0 an I2C display on uio[7:6], bit 1
-            WS2812 pixels on uo_out[2], bit 2 the debug stream on uo_out[3];
+            WS2812 pixels on uo_out[2], bit 2 the debug stream on uo_out[3],
+            bit 3 the game sounds a color's tone when the player says it;
             anything without Ah in the high half means none of them
     5..7    how bright the pixels' red, green and blue are (0..255 each)
     8..12   the color of each of the five pixels: bits 1..0 red, 3..2 green,
@@ -51,7 +52,7 @@ ON, OFF, SHOW, TOGGLE = 0, 1, 2, 3
 COLOUR_ACTIONS = [0, 0] + [(ON << 5) | (1 << i) for i in range(5)] + [(SHOW << 5) | 0x1F, (SHOW << 5) | 0x00]
 LABELS = ["", "", "RED", "GREEN", "BLUE", "YELLOW", "WHITE", "ON", "OFF"]
 LABEL_BASE = 0xFF00       # where the labels are, in the 64 KB the image has
-CFG_DISPLAY, CFG_PIXELS, CFG_DEBUG_PIN = 1, 2, 4
+CFG_DISPLAY, CFG_PIXELS, CFG_DEBUG_PIN, CFG_ECHO_TONE = 1, 2, 4, 8
 
 # 14-segment characters as the HT16K33 backpacks are wired: bit 0 A (top), 1 B,
 # 2 C, 3 D (bottom), 4 E, 5 F, 6 G1 and 7 G2 (the middle bar's halves), 8 H

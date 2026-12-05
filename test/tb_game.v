@@ -8,17 +8,19 @@
 `timescale 1ns / 1ps
 
 module tb_game;
-  reg clk = 0, rst_n = 0, en = 1, frame_tick = 0, act_valid = 0, noise = 0;
+  reg clk = 0, rst_n = 0, en = 1, frame_tick = 0, act_valid = 0, noise = 0, echo = 0;
   reg [1:0] act_op = 0;
   reg [4:0] act_mask = 0;
-  wire [4:0] leds, score, best;
+  wire [4:0] leds;
+  wire [7:0] score, best;
+  function [7:0] dec(input integer v); dec = ((v / 10) << 4) | (v % 10); endfunction
   wire tone;
   integer TICK = 40;
   integer checks = 0, fails = 0, i, n, r, seedv = 1, repeats = 0;
   reg [1:0] seq [0:63];
   reg [1:0] seq_a [0:63];
 
-  tv_game dut (.clk(clk), .rst_n(rst_n), .en(en), .frame_tick(frame_tick), .act_valid(act_valid),
+  tv_game dut (.clk(clk), .rst_n(rst_n), .en(en), .frame_tick(frame_tick), .echo(echo), .act_valid(act_valid),
                .act_op(act_op), .act_mask(act_mask), .noise(noise), .score(score), .best(best), .leds(leds), .tone(tone));
 
   always #5 clk = ~clk;
@@ -79,13 +81,13 @@ module tb_game;
     say(2'd1); say_off; word(2'd0, 5'b00010); frames(3);
     check(dut.gs == 4'd0, "idle until on");
 
-    // ---- a game of 12 rounds, played right ----
+    // ---- a game of 40 rounds, played right ----
     say_on;
-    for (r = 1; r <= 12; r = r + 1) begin
+    for (r = 1; r <= 40; r = r + 1) begin
       watch(n);
       check(n == r, "the sequence is one longer each round");
       for (i = 1; i < n; i = i + 1) if (seq[i] == seq[i-1]) repeats = repeats + 1;
-      check(score == r - 1, "the score is the rounds completed so far");
+      check(score == dec(r - 1), "the score is the rounds completed so far");
       if (r > 1) for (i = 0; i < r - 1; i = i + 1) check(seq[i] == seq_a[i], "the sequence starts as the round before");
       for (i = 0; i < n; i = i + 1) seq_a[i] = seq[i];
       check(leds == 5'd0 && !dut.tone_on, "dark and silent while it listens");
@@ -103,31 +105,46 @@ module tb_game;
     end
 
     check(repeats > 0, "a color can come twice in a row");
-    check(score == 12 && best == 12, "score and best after 12 rounds");
+    check(score == 8'h40 && best == 8'h40, "score and best after 40 rounds");
 
-    // ---- round 13: the first color wrong ----
+    // ---- round 41: the first color wrong ----
     watch(n);
     say(seq[0] + 2'd1);
     repeat (3) @(negedge clk);
     check(dut.gs == 4'd8 && dut.tone_on && dut.half == 17'd74473, "a wrong color: the buzz");
     frames(60);
-    check(dut.gs == 4'd10 && leds == 5'd12, "the score is the rounds completed");
+    check(dut.gs == 4'd10 && leds == 5'd31, "the LEDs show 31 for a score above that");
     frames(160);
     check(dut.gs == 4'd0, "back to idle after the score");
-    check(score == 12 && best == 12, "the score stays after the game");
+    check(score == 8'h40 && best == 8'h40, "the score stays after the game");
 
     // ---- a second game has a different sequence; "off" ends it ----
     say_on; watch(n); say(seq[0]); watch(n); say(seq[0]); frames(8); say(seq[1]); watch(n);     // (words are never closer than 8 frames)
     check(n == 3, "second game: round 3");
-    check(score == 2 && best == 12, "second game: its own score, the best kept");
+    check(score == 8'h02 && best == 8'h40, "second game: its own score, the best kept");
     check(!(seq[0] == seq_a[0] && seq[1] == seq_a[1] && seq[2] == seq_a[2]), "a different sequence in the second game");
     say_off; repeat (3) @(negedge clk);
     check(dut.gs == 4'd0, "off ends the game");
 
+    // ---- with the echo on, a color said right sounds its tone while its LED flashes ----
+    echo = 1;
+    say_on; watch(n); say(seq[0]);
+    repeat (12) @(negedge clk);
+    check(dut.tone_on && dut.half == (seq[0] == 0 ? 26426 : seq[0] == 1 ? 39196 : seq[0] == 2 ? 32508 : 19740), "echo: the tone of the color said");
+    frames(12);
+    check(!dut.tone_on || dut.gs == 4'd3, "echo: only while the LED flashes");
+    watch(n); say(seq[0]); repeat (12) @(negedge clk);
+    say(seq[1] + 2'd1); repeat (12) @(negedge clk);
+    check(dut.gs == 4'd6 && dut.idx == 1, "echo: a word during the tone is ignored");
+    frames(12); say(seq[1]); repeat (12) @(negedge clk);
+    check(dut.idx == 0 || dut.gs != 4'd6, "echo: and the next color is taken after it");
+    say_off; repeat (3) @(negedge clk);
+    echo = 0;
+
     // ---- game mode off: nothing happens ----
     en = 0; say_on; frames(5);
     check(dut.gs == 4'd0, "not in game mode: on does nothing");
-    check(score == 0 && best == 12, "leaving game mode clears the score, not the best");
+    check(score == 8'h00 && best == 8'h40, "leaving game mode clears the score, not the best");
     en = 1;
 
     // ---- the tones, with frames long enough to hear them: 5000 clocks ----
@@ -142,6 +159,6 @@ module tb_game;
     $finish;
   end
 
-  initial begin #2_000_000_000; $display("TIMEOUT in state %0d", dut.gs); $finish; end
+  initial begin #20_000_000_000; $display("TIMEOUT in state %0d", dut.gs); $finish; end
 endmodule
 `default_nettype wire

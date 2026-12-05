@@ -59,7 +59,8 @@ open(os.path.join(here, "samples.hex"), "w").write("\n".join("%06x" % (int(v) & 
 feats = frontend.features_ref([0] + [int(v) for v in x])
 ref = hw.Stream(layers, actions=actions)
 exp = []
-uart = []                # the debug stream: a packet per frame, and one per decision
+uart = [0xF2, 0, 0, 0, 0, 0, 0]      # the debug stream: the RAM test's result (nothing wrong), then a
+                                     # packet per frame, and one per decision
 disp = hw.Display(labels)
 dexp, pexp = [], []      # what the display shows and what the pixels are sent, when they change
 on_from = None           # the first frame with the configuration read from the flash
@@ -94,7 +95,7 @@ for f, fr in enumerate(feats):
             uart += [item[4], item[3]]
 
 gl = os.environ.get("GATES") == "yes"
-src = ["../src/tt_um_pettit_tiny_voice.v", "../src/tv_frontend.v", "../src/tv_flash.v", "../src/tv_engine.v", "../src/tv_ram.v", "../src/tv_game.v", "../src/tv_debug.v", "../src/tv_display.v", "../src/tv_pixels.v"]
+src = ["../src/tt_um_pettit_tiny_voice.v", "../src/tv_frontend.v", "../src/tv_flash.v", "../src/tv_engine.v", "../src/tv_ram.v", "../src/tv_game.v", "../src/tv_debug.v", "../src/tv_display.v", "../src/tv_pixels.v", "../src/tv_bist.v"]
 cmd = ["iverilog", "-g2012", "-o", "sim.vvp", "-I", "../src", "-DTV_BEHAVIORAL_RAM", "-Ptb.NS=%d" % ns] + src + ["tb.v"]
 subprocess.check_call(cmd, cwd=here)
 simout = subprocess.run(["vvp", "-n", "sim.vvp", "+gain=%d" % gain, "+bank=%d" % bank, "+debug=%d" % debug, "+cfg=%d" % config], cwd=here, capture_output=True, text=True).stdout
@@ -112,13 +113,13 @@ if bad is None and len(got) == len(exp) and os.environ.get("SAVE_CI"):
     open(os.path.join(ci, "plus.txt"), "w").write("+gain=%d +bank=%d +debug=%d +cfg=%d\n" % (gain, bank, debug, config))
     open(os.path.join(ci, "disp.txt"), "w").write("".join(l + "\n" for l in (dexp if config & 1 else [])))
     open(os.path.join(ci, "pix.txt"), "w").write("".join(l + "\n" for l in (pexp if config & 2 else [])))
-    open(os.path.join(ci, "uart.txt"), "w").write("".join("%02x\n" % v for v in ((uart[17 * on_from:] if config & 4 else uart) if debug else [])))
+    open(os.path.join(ci, "uart.txt"), "w").write("".join("%02x\n" % v for v in ((uart[7 + 17 * on_from:] if config & 4 else uart) if debug else [])))
 ugot = [int(l, 16) for l in open(os.path.join(here, "uart.txt")).read().split()]
 uexp = uart if debug else []
 if config & 4 and on_from is not None:
     # until the configuration has been read the stream is on uo_out[7]: the
     # frames before that are not on the pin the testbench reads
-    uexp = uexp[17 * on_from:]
+    uexp = uexp[7 + 17 * on_from:]
 # the stream of the last frame may still be going out when the simulation ends
 ubad = next((i for i, (a, b) in enumerate(zip(ugot, uexp)) if a != b), None)
 if ubad is not None or len(ugot) < len(uexp) - 60 or len(ugot) > len(uexp):

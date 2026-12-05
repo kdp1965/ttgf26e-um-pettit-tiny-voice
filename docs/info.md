@@ -35,6 +35,186 @@ MSM261S4030H0 I2S microphone, flash (the same one on the normal QSPI PMOD) and 5
 The input to Tiny Voice can also be achieved by streaming to the design from your laptop microphone
 through the RP2350 (this has been tested on FPGA and a Macbook Pro).
 
+## The front end: turning sound into 16 numbers
+
+![The front end](tv_frontend.png)
+
+A microphone delivers a stream of samples: 16,000 numbers per second, each one the air
+pressure at that instant. That stream is a poor thing to recognize words from directly. The
+same word said twice never gives the same samples, and what tells "red" from "green" is not
+any single sample but *which pitches are loud, and when*. The front end's job is to turn the
+samples into exactly that: how loud the sound is in each of 16 pitch ranges ("bands"), 50
+times a second. It is a small, crude version of what the inner ear does.
+
+The diagram reads left to right, and every block is visited once per band for every sample.
+
+- **I2S receiver.** The chip generates the microphone's two clocks and shifts in its answer,
+  one bit at a time: a 24-bit sample 16,000 times a second. Sixteen of those bits are kept;
+  which sixteen is the gain setting on `ui_in[3:2]`, so a quiet microphone can be made up to
+  64 times louder without any multiplier.
+- **Difference.** Each sample has the sample from two steps earlier subtracted from it
+  (`x[n] - x[n-2]`). Anything that changes slowly, such as a constant offset from the
+  microphone or mains hum, is nearly the same in both samples and cancels. What is left is
+  the part of the sound that speech lives in.
+- **Band filter.** A band filter is a little calculation that "rings" at one pitch, the way
+  a wine glass rings at one note: sound near that pitch passes through, everything else
+  fades. There are 16 of them, tuned from 200 Hz (a low voice) to 6 kHz (the hiss of an
+  "s"), spaced closer together at the low end, where the ear and speech carry more detail.
+  Each filter needs only its own last two outputs and three fixed numbers (its
+  coefficients): `new = b0 * input + a1 * last + a2 * one before last`. "Two poles" means
+  those two remembered outputs; "Q14" means the coefficients are whole numbers that stand
+  for fractions in units of 1/16384, so no floating point is needed.
+- **Level sum.** A filter's output swings positive and negative at its pitch. The loudness
+  is how far it swings, so the size of each output (its sign thrown away) is added to a
+  running sum for that band.
+- **Log level.** After 320 samples (20 ms: one "frame") each band's sum is turned into one
+  byte, 0 to 255, on a logarithmic scale: every 8 steps is a doubling of loudness. Hearing
+  works the same way, and it has a practical benefit: saying a word twice as loud adds the
+  same small number to every band instead of doubling everything, so the pattern the network
+  sees barely changes. The sums are then cleared for the next frame.
+
+The red boxes are the memory. There are no registers for the filters at all: each band's two
+remembered outputs and its sum (three bytes each, nine bytes per band, 144 bytes in all)
+live in the shared 1 KB RAM, and are read, updated and written back as the bands take their
+turn. The 16 level bytes of a frame go into the same RAM, where the network picks them up.
+
+There is also only **one multiplier** for all 16 filters, and it is a slow, small one: it
+takes the coefficient 4 bits at a time, one piece per clock, adding as it goes. That is
+affordable because there is plenty of time: the chip's clock gives 1024 clocks per sample,
+and the busiest sample uses 708 of them.
+
+The result of all this: every 20 ms, a column of 16 bytes that says "this much energy at
+each pitch, right now". Laid side by side those columns are a picture of the sound, with
+time running left to right and pitch bottom to top. A spoken word is a shape in that
+picture, and recognizing shapes is what the network is for.
+
+## The network: from 16 numbers to a word
+
+![The network](tv_network.png)
+
+A neural network sounds mysterious, but each piece of it is simple arithmetic. The basic
+unit, called a **channel** here, does this:
+
+1. take a set of input numbers,
+2. multiply each one by its own fixed number (a **weight**), and add all the products up,
+3. add one more fixed number (the **bias**),
+4. if the total is negative, make it zero; then scale it down to fit in a byte (0 to 255).
+
+That is all. A channel is a *detector*: its output is large when the inputs match the
+pattern its weights describe, and zero otherwise. A positive weight means "I want this
+input to be large", a negative weight means "I want it small", and a weight near zero means
+"I don't care". Step 4 (throwing away negative totals) is what makes it a detector rather
+than plain averaging: a channel either sees its pattern or stays silent.
+
+Nobody chooses the weights by hand. They are found by training (next section), and they are
+the only thing that makes this a detector of "red" and not of something else. That is why
+they are in the flash and not in the chip.
+
+**Layers.** A layer is 64 such channels looking at the same inputs, each with its own
+weights, so each learns to detect something different. The layers are stacked, each one
+looking at the outputs of the one before:
+
+- **Layer 1** looks at the front end's 16 band levels. Each of its 64 channels sees the
+  **last three frames** at once (3 x 16 = 48 numbers), so it can detect not only "this pitch
+  is loud" but "this pitch is *getting* louder" or "the energy is moving upward". These are
+  small fragments of sound: the start of a hiss, a rising tone.
+- **Layers 2 to 5** each look at the last three columns of the 64 outputs of the layer below
+  (3 x 64 = 192 numbers per channel). They detect combinations of fragments, then
+  combinations of those. By layer 5 a channel can mean something like "an 'r' sound followed
+  by an open vowel".
+- **Linear layer.** The last block has one channel per class (silence, unknown, and the
+  words) and no "negative becomes zero" step. Its outputs are **scores**: how strongly the
+  last stretch of sound looks like each class.
+
+**Stride, and the numbers under the boxes.** Speech changes quickly at the scale of
+fragments and slowly at the scale of words, so the upper layers do not need to run as often.
+A layer marked "stride 2" produces one output column for every two input columns. The
+figures under the boxes are how many columns per second each block produces: 50 from the
+front end into layer 1, 25 after layer 2, 12.5 after layer 4, and 6.25 after layer 5. So
+the scores are updated 6.25 times a second, once every 160 ms. Each halving also doubles the
+stretch of time one column covers: a single column out of layer 5 has been influenced by
+about 0.4 seconds of sound, roughly the length of a short word.
+
+**What it costs in hardware.** The whole network is one multiplier and one adder, used over
+and over. For each output the chip reads the bias and then the weights one after another
+from the flash, a byte every four clocks; for each weight it reads the matching input byte
+from the RAM, multiplies, and adds to the total. In the busiest frame, when every layer
+runs, that is about 53,000 multiply-and-add steps, which takes 13 ms of the 20 ms available.
+
+The network never needs more than the last three columns of any layer's input, so that is
+all it keeps: 3 x 16 bytes for layer 1 and 3 x 64 for each of layers 2 to 5, plus 64 for the
+linear layer: 880 bytes. Together with the front end's 144 that fills the 1 KB RAM exactly.
+The weights are much bigger (about 53 KB), which is why they live outside the chip.
+
+**From scores to a word** (the green box). One set of scores is not trusted on its own; a
+single odd-sounding moment could fool it. Each class keeps a **running score** that is
+mostly its old value plus the new one: `s = s - s/4 + new`. This is a short memory, about
+the last four updates (0.6 seconds), so a word has to look like "red" for most of its length
+to build up a high score.
+
+A word is accepted when the best word's running score beats both "silence" and "unknown" by
+more than a **threshold** (a number in the flash). "Unknown" is a class in its own right:
+the network was shown thousands of other words and noises and taught to answer "unknown"
+for them, which is what keeps it from calling every sound one of its seven words. Finally, a
+word is accepted only once: the same word is not accepted again until the scores have
+fallen back, so one long "reeeed" is one word, not three.
+
+## Training: where the weights come from
+
+![Training](tv_training.png)
+
+The chip does the arithmetic; **training** is how the 53,000 weights get their values. It
+happens on a computer, once, before anything is put in the flash. The idea is trial and
+correction: show the network a recording whose word is known, see what scores it gives,
+and nudge every weight a tiny amount in the direction that would have made the right
+score higher and the wrong ones lower. Repeat this millions of times over hundreds of
+thousands of recordings and the weights settle into detectors that work. The diagram
+follows the data through that process.
+
+- **Recordings** (yellow). Two public collections of single spoken words, recorded by many
+  thousands of volunteers on their own computers and phones: Google's *Speech Commands* and
+  the *Multilingual Spoken Words Corpus*. They provide the seven words, and a large number
+  of *other* words, which become the "unknown" class. Different people are used for training
+  and for testing, so the test asks "does it work for a voice it has never heard?".
+- **3 second windows.** The chip does not get neat one-word clips; it listens all the time,
+  and a word can start at any moment, right after another one. So the training examples are
+  built to look like that: three-second stretches with one to three words placed at random
+  times, usually over background noise, at random loudness. The network is also graded the
+  way the chip decides: on its running score, which should point to the word in the half
+  second after each word and to "silence" well away from any word. Training this way,
+  together with a change to the accept rule, took the share of words heard when spoken one
+  second apart from about a third to about two thirds.
+- **Integer front end.** Each window goes through `tv/frontend.py`, which does the same
+  filtering as the chip's front end, with the same whole-number arithmetic, bit for bit. The
+  network is therefore trained on exactly the numbers the chip will produce, not on an
+  idealized version of them.
+- **Training.** The nudging described above needs fractions (a weight may have to move by a
+  thousandth), so the network is trained with ordinary floating-point numbers, with a
+  standard helper called batch normalization that keeps the numbers in each layer in a
+  sensible range while they are still changing. At the end the helper is folded into the
+  weights ("fold" in the diagram). Then the weights are rounded to whole numbers from -128 to
+  127, one byte each, and training continues for a while with the rounded values, so that
+  the network adjusts to the small errors rounding causes.
+- **Weights and threshold** (tan). The result is a file of weights and the threshold. The
+  threshold is chosen by running the finished network, in whole-number arithmetic and with
+  the chip's accept rule, over recordings kept aside for the purpose: the lowest value at
+  which no more than one in twenty "unknown" words is mistaken for a keyword.
+- **`hw.py`: flash image and reference model.** This script does two things. It packs the
+  weights, the threshold, what each word does to the LEDs and the words' spellings into the
+  flash image. And it contains a **reference model**: a plain Python program that performs
+  the chip's calculation step by step, in the same order, with the same whole numbers.
+- **RTL in simulation** (green). The chip's logic is simulated on the same recordings, with
+  models of the microphone and the flash attached, and every number it produces (each band
+  level, each output of each layer, each score, each decision) is compared with the
+  reference model. They have to be *equal*, not close. That is what gives confidence that
+  the silicon will hear exactly what the training measured.
+
+Because the chip knows nothing about the words, teaching it new ones is this pipeline run
+again with different recordings: no new chip, only a new flash image. With the weights in
+this repository the result is about two words in three heard when they come one second
+apart, and about four in five at one and a half seconds, from speakers the network was not
+trained on.
+
 ## How to test
 
 Set the clock to 16.384 MHz (not below 16.0 MHz: the microphone's clock is clk/16 and must
@@ -58,7 +238,7 @@ After reset the first second of output is meaningless: the RAM starts with whate
 ### The memory game (`ui_in[4]` high)
 
 The chip shows a sequence of colors, one LED and one tone at a time, and the player says the
-sequence back. Each round the sequence is one color longer, up to 31.
+sequence back. Each round the sequence is one color longer, up to 99.
 
 - Idle, a light runs round the four game colors: red (`uo_out[2]`), blue (`[4]`), yellow
   (`[5]`), white (`[6]`). Green is not in the game.
@@ -70,7 +250,7 @@ sequence back. Each round the sequence is one color longer, up to 31.
   chip did not hear costs nothing and can be said again, but if it misses one and hears the
   next, that next one is the wrong color.
 - A wrong color ends the game: a 110 Hz buzz with all five LEDs blinking, then the number of
-  rounds completed on the LEDs in binary for three seconds. "On" starts a new game; "off"
+  rounds completed on the LEDs in binary (31 at most) for three seconds. "On" starts a new game; "off"
   stops one at any time.
 
 The game reads the LED actions in the flash header, not the words, so other word sets play
@@ -79,8 +259,8 @@ five is "start", one that shows none is "stop".
 
 ### A board of its own: display and pixels (flash header byte 4)
 
-With the standard QSPI PMOD the pins are as in the tables above. Three bits in the flash
-header move things for a board made for this design. They are off unless the byte has `Ah`
+With the standard QSPI PMOD the pins are as in the tables above. Four bits in the flash
+header change things for a board made for this design. They are off unless the byte has `Ah`
 in its high half, so an erased flash or an older image changes nothing.
 
 | Bit | What changes |
@@ -88,6 +268,7 @@ in its high half, so an erased flash or an older image changes nothing.
 | 0 | `uio[6]` and `uio[7]` become I2C SCL and SDA (open drain, 100 kHz) to an HT16K33 with four 14-segment characters at address 70h, such as Adafruit's alphanumeric backpack |
 | 1 | `uo_out[2]` becomes the data line of five WS2812 pixels |
 | 2 | the debug stream moves to `uo_out[3]`, so `uo_out[7]` keeps the strobe or the game's tone |
+| 3 | in the game, a color the player says right sounds its tone for 0.2 s, as the game with buttons does (off, the chip is silent while it listens, so the microphone never hears the buzzer over the next word) |
 
 **Do not set bit 0 with the standard QSPI PMOD.** Its two RAM chips are selected by
 `uio[6]` and `uio[7]`, and they disturb the flash when those pins move.

@@ -64,8 +64,9 @@ module tv_engine (
     output reg  [4:0]  act_mask,      // which LEDs
 
     // From the flash header's configuration byte (0 until it has been read)
-    output reg  [2:0]  cfg,           // [0] display on uio[7:6], [1] pixels on uo_out[2],
-                                      // [2] debug stream on uo_out[3]
+    output reg  [3:0]  cfg,           // [0] display on uio[7:6], [1] pixels on uo_out[2],
+                                      // [2] debug stream on uo_out[3], [3] the game sounds
+                                      // a color's tone when the player says it
     output reg  [7:0]  lvl_r,         // how bright the pixels' red, green and blue are
     output reg  [7:0]  lvl_g,         // (header bytes 5, 6, 7)
     output reg  [7:0]  lvl_b,
@@ -265,7 +266,7 @@ module tv_engine (
       leds  <= 5'd0;
       armed <= 1'b1;
       lastk <= 4'd0;
-      cfg   <= 3'd0;
+      cfg   <= 4'd0;
       for (i = 0; i < 8; i = i + 1) wp[i] <= 2'd0;
       for (i = 0; i < 16; i = i + 1) score[i] <= 24'sd0;
     end else begin
@@ -306,7 +307,7 @@ module tv_engine (
             4'd1:  thr[15:8]  <= f_data;
             4'd2:  thr[23:16] <= f_data;
             4'd3:  ncls_m1    <= f_data[3:0];
-            4'd4:  cfg        <= (f_data[7:4] == 4'hA) ? f_data[2:0] : 3'd0;
+            4'd4:  cfg        <= (f_data[7:4] == 4'hA) ? f_data[3:0] : 4'd0;
             4'd5:  lvl_r      <= f_data;
             4'd6:  lvl_g      <= f_data;
             4'd7:  lvl_b      <= f_data;

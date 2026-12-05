@@ -59,7 +59,8 @@ rev.astype("<u2").tofile(os.path.join(build, "audio.bin"))
 feats = frontend.features(np.concatenate([[0], x])[None, :])[0]
 ref = hw.Stream(layers, thr)
 expect = []
-uart = []                # the debug stream: a packet per frame, and one per decision
+uart = [0xF2, 0, 0, 0, 0, 0, 0]      # the debug stream: the RAM test's result (nothing wrong), then a
+                                     # packet per frame, and one per decision
 disp = hw.Display()
 dexp, pexp = [], []      # what the display shows and what the pixels are sent, when they change
 on_from = None           # the first frame with the configuration read from the flash
@@ -114,7 +115,8 @@ for line in out.split("\n"):
     if line.startswith(("flash", "status", "clock")) or "Error" in line or "Traceback" in line or line.startswith("  File"):
         print(line)
 got = [(int(l.split()[1]), int(l.split()[2])) for l in out.split("\n") if l.startswith("E ")]
-print("FPGA:     ", " ".join("%s@%.2fs" % (data.CLASSES[c] if c < len(data.CLASSES) else c, t / 1000) for t, c in got))
+if not cfg & 6:        # (otherwise the class number's pins carry the pixels' data or the stream)
+    print("FPGA:     ", " ".join("%s@%.2fs" % (data.CLASSES[c] if c < len(data.CLASSES) else c, t / 1000) for t, c in got))
 if "DONE" not in out:
     print(out[-1500:])
     sys.exit("the board script did not finish")
@@ -173,7 +175,7 @@ if cfg & 2:
         print("         green-red-blue per pixel, as they change: " + " ".join(pexp[:6]))
     fail |= not ok
 if cfg & 4 and on_from is not None:
-    uart = uart[17 * on_from:]       # before the configuration is read the stream is on uo_out[7]
+    uart = uart[7 + 17 * on_from:]   # before the configuration is read the stream is on uo_out[7]
 if debug:
     ugot = list(bytes.fromhex("".join(l[2:] for l in out.split("\n") if l.startswith("U "))))
     n = min(len(ugot), len(uart))

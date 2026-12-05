@@ -34,7 +34,11 @@
 // The tones (and the microphone hearing them): tones sound only while the
 // chip shows the sequence and at the end of a game, never while it listens,
 // and the game takes no notice of the recognizer until 0.6 s after the last
-// tone.
+// tone.  With `echo` high (a bit of the flash's configuration) a color the
+// player says right sounds its tone too, for the 0.2 s its LED flashes, as
+// the game with buttons does.  Words accepted while that tone sounds are
+// ignored, so the tone cannot be taken for a color; but the microphone
+// hears it, and a color said over it may be recognized worse.
 `default_nettype none
 
 module tv_game (
@@ -43,6 +47,7 @@ module tv_game (
     input  wire       en,            // game mode
 
     input  wire       frame_tick,    // one clock every 20 ms: the game's time
+    input  wire       echo,          // a color said right sounds its tone
 
     // The word just accepted, as the flash header describes it
     input  wire       act_valid,     // one clock
@@ -54,8 +59,9 @@ module tv_game (
 
     // For a display: rounds completed in this game (it stays after the game
     // until the next one starts), and the most in any game since reset
-    output reg  [4:0] score,
-    output reg  [4:0] best,
+    // (two decimal digits each, tens in the high half: 00 to 99)
+    output reg  [7:0] score,
+    output reg  [7:0] best,
 
     output reg  [4:0] leds,
     output reg        tone           // a square wave for a buzzer
@@ -74,7 +80,7 @@ module tv_game (
   localparam [7:0] T_SCORE    = 8'd150;   // the score
 
   // The longest sequence: after it the game is won
-  localparam [4:0] LEN_MAX    = 5'd31;
+  localparam [6:0] LEN_MAX    = 7'd99;
 
   // ---------------------------------------------------------------------
   // Tones: half a period, in clocks of 16.384 MHz
@@ -105,8 +111,9 @@ module tv_game (
   // ---------------------------------------------------------------------
   reg  [3:0]  gs;                     // state
   reg         listen;                 // the sequence is being listened to (else shown)
-  reg  [4:0]  len;                    // length of the sequence in this round
-  reg  [4:0]  idx;                    // color in hand, 0 .. len - 1
+  reg  [6:0]  len;                    // length of the sequence in this round
+  reg  [7:0]  len_d;                  // the same as two decimal digits, for the score
+  reg  [6:0]  idx;                    // color in hand, 0 .. len - 1
   reg  [7:0]  t;                      // frames left in the state
   reg  [7:0]  flash_t;                // frames left of the flash of a heard color
   reg  [1:0]  flash_c;                // its color
@@ -162,6 +169,17 @@ module tv_game (
     endcase
   endfunction
 
+  // The tone of a color just said right is sounding: nothing is listened to
+  wire       echoing = echo && flash_t != 8'd0;
+
+  // Rounds completed, for the LEDs at the end of a game (they show 31 at most)
+  wire [6:0] done_n = len - 7'd1;
+
+  // Two decimal digits, one more
+  function [7:0] inc_d(input [7:0] v);
+    inc_d = (v[3:0] == 4'd9) ? {v[7:4] + 4'd1, 4'd0} : v + 8'd1;
+  endfunction
+
   // ---------------------------------------------------------------------
   // The LEDs and which tone, from the state
   // ---------------------------------------------------------------------
@@ -181,7 +199,11 @@ module tv_game (
       end
 
       // The color just heard, briefly
-      G_STEP, G_LISTEN, G_ROUND: if (listen && flash_t != 8'd0) leds = led_of(flash_c);
+      G_STEP, G_LISTEN, G_ROUND: if (listen && flash_t != 8'd0) begin
+        leds    = led_of(flash_c);
+        tone_on = echo;
+        half    = half_of(flash_c);
+      end
 
       // All five blinking, with the buzz
       G_LOSE: begin
@@ -198,7 +220,7 @@ module tv_game (
       end
 
       // Rounds completed, in binary
-      G_SCORE: leds = len - 5'd1;
+      G_SCORE: leds = (done_n > 7'd31) ? 5'd31 : done_n[4:0];
 
       default: ;
     endcase
@@ -229,11 +251,12 @@ module tv_game (
     if (!rst_n || !en) begin
       gs      <= G_IDLE;
       listen  <= 1'b0;
-      len     <= 5'd1;
-      idx     <= 5'd0;
+      len     <= 7'd1;
+      len_d   <= 8'h01;
+      idx     <= 7'd0;
       t       <= 8'd0;
       flash_t <= 8'd0;
-      score   <= 5'd0;
+      score   <= 8'h00;
     end else begin
 
       // The flash of a heard color runs out by itself
@@ -246,8 +269,9 @@ module tv_game (
           if (frame_tick) t <= t + 8'd1;
           if (said_on) begin
             seed   <= rnd;
-            len    <= 5'd1;
-            score  <= 5'd0;
+            len    <= 7'd1;
+            len_d  <= 8'h01;
+            score  <= 8'h00;
             listen <= 1'b0;
             gs     <= G_BEGIN;
           end
@@ -255,7 +279,7 @@ module tv_game (
 
         // From the start of the sequence, to show it or to listen to it
         G_BEGIN: begin
-          idx  <= 5'd0;
+          idx  <= 7'd0;
           play <= seed;
           sc   <= 4'd8;
           gs   <= G_STEP;
@@ -283,11 +307,11 @@ module tv_game (
         // After the last color the tones stop and the microphone settles
         G_SHOW_OFF: if (frame_tick) begin
           if (t == 8'd1) begin
-            if (idx + 5'd1 == len) begin
+            if (idx + 7'd1 == len) begin
               t  <= T_GUARD;
               gs <= G_GUARD;
             end else begin
-              idx <= idx + 5'd1;
+              idx <= idx + 7'd1;
               sc  <= 4'd8;
               gs  <= G_STEP;
             end
@@ -303,17 +327,17 @@ module tv_game (
 
         // The right color: on to the next, or the round is done.  A wrong
         // one: the game is over.  Anything else, and silence, changes nothing.
-        G_LISTEN: if (said_color) begin
+        G_LISTEN: if (said_color && !echoing) begin
           if (said == cur) begin
             flash_c <= said;
             flash_t <= T_FLASH;
-            if (idx + 5'd1 == len) begin
-              score <= len;
-              if (len > best) best <= len;
+            if (idx + 7'd1 == len) begin
+              score <= len_d;
+              if (len_d > best) best <= len_d;
               t     <= T_ROUND;
               gs    <= G_ROUND;
             end else begin
-              idx <= idx + 5'd1;
+              idx <= idx + 7'd1;
               sc  <= 4'd8;
               gs  <= G_STEP;
             end
@@ -327,14 +351,12 @@ module tv_game (
         G_ROUND: if (frame_tick) begin
           if (t == 8'd1) begin
             listen <= 1'b0;
+            len    <= len + 7'd1;
+            len_d  <= inc_d(len_d);
             if (len == LEN_MAX) begin
-              len <= 5'd0;                      // shows as 31 in the score
-              t   <= T_WIN;
-              gs  <= G_WIN;
-            end else begin
-              len <= len + 5'd1;
-              gs  <= G_BEGIN;
-            end
+              t  <= T_WIN;
+              gs <= G_WIN;
+            end else gs <= G_BEGIN;
           end else t <= t - 8'd1;
         end
 
@@ -353,8 +375,9 @@ module tv_game (
           end
           if (said_on) begin
             seed   <= rnd;
-            len    <= 5'd1;
-            score  <= 5'd0;
+            len    <= 7'd1;
+            len_d  <= 8'h01;
+            score  <= 8'h00;
             listen <= 1'b0;
             gs     <= G_BEGIN;
           end
@@ -371,7 +394,7 @@ module tv_game (
     end
 
     // The best score lasts until reset, not until game mode is left
-    if (!rst_n) best <= 5'd0;
+    if (!rst_n) best <= 8'h00;
   end
 
 endmodule

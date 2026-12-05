@@ -5,13 +5,18 @@
 // With `en` high this sends, at 115200 baud (8 data bits, no parity, one stop
 // bit; the bit is 142 clocks, 115380 baud at 16.384 MHz):
 //
+//   once, first                F2, then the RAM test's result (tv_bist): 00 or
+//                              01 (something was wrong), the number of wrong
+//                              reads (2 bytes, low first), the first wrong
+//                              address (2 bytes, low first), the data bits
+//                              that were ever wrong
 //   every frame (20 ms)        F0, then the 16 band levels
 //   every decision (160 ms)    F1, the number of classes, each class's running
 //                              score (3 bytes, low byte first, two's
 //                              complement), the class of the last word
 //                              accepted, the five LEDs
 //
-// There is no escaping: F0 and F1 can also be data.  A receiver finds the
+// There is no escaping: F0, F1 and F2 can also be data.  A receiver finds the
 // packets by the pauses between them (a frame packet takes 1.5 ms of the 20).
 //
 // The band levels are read back from the RAM, where the front end has just
@@ -36,6 +41,12 @@ module tv_debug (
     input  wire [3:0]  lastk,
     input  wire [4:0]  leds,
 
+    // The RAM test's result
+    input  wire        bist_fail,
+    input  wire [15:0] bist_errs,
+    input  wire [9:0]  bist_first,
+    input  wire [7:0]  bist_mask,
+
     // The RAM, as the client that waits for both others
     output wire        d_req,
     output wire [9:0]  d_addr,
@@ -51,19 +62,22 @@ module tv_debug (
   // ---------------------------------------------------------------------
   // States
   // ---------------------------------------------------------------------
-  localparam D_IDLE  = 3'd0;    // nothing to send
-  localparam D_FHDR  = 3'd1;    // the frame packet's F0
-  localparam D_FRD   = 3'd2;    // read a band level from the RAM
-  localparam D_FGET  = 3'd3;    // the level is on d_rdata: send it
-  localparam D_DHDR  = 3'd4;    // the decision packet's F1
-  localparam D_DNUM  = 3'd5;    // the number of classes
-  localparam D_DSC   = 3'd6;    // the scores, three bytes each
-  localparam D_DEND  = 3'd7;    // lastk, then the LEDs
+  localparam D_IDLE  = 4'd0;    // nothing to send
+  localparam D_FHDR  = 4'd1;    // the frame packet's F0
+  localparam D_FRD   = 4'd2;    // read a band level from the RAM
+  localparam D_FGET  = 4'd3;    // the level is on d_rdata: send it
+  localparam D_DHDR  = 4'd4;    // the decision packet's F1
+  localparam D_DNUM  = 4'd5;    // the number of classes
+  localparam D_DSC   = 4'd6;    // the scores, three bytes each
+  localparam D_DEND  = 4'd7;    // lastk, then the LEDs
+  localparam D_BHDR  = 4'd8;    // the RAM test packet's F2
+  localparam D_BDAT  = 4'd9;    // its six bytes
 
   // ---------------------------------------------------------------------
   // Registers
   // ---------------------------------------------------------------------
-  reg  [2:0] st;                      // state
+  reg  [3:0] st;                      // state
+  reg        pb;                      // the RAM test packet is waiting
   reg        pf;                      // a frame packet is waiting
   reg        pd;                      // a decision packet is waiting
   reg  [9:0] fbase;                   // where that frame's levels are
@@ -80,6 +94,13 @@ module tv_debug (
   assign dbg_sel = i[3:0];
   assign d_req   = (st == D_FRD) && idle;
   assign d_addr  = fbase + {5'd0, i};
+
+  // One byte of the RAM test's result
+  wire [7:0] bist_byte  = (i[2:0] == 3'd0) ? {7'd0, bist_fail}     :
+                          (i[2:0] == 3'd1) ? bist_errs[7:0]        :
+                          (i[2:0] == 3'd2) ? bist_errs[15:8]       :
+                          (i[2:0] == 3'd3) ? bist_first[7:0]       :
+                          (i[2:0] == 3'd4) ? {6'd0, bist_first[9:8]} : bist_mask;
 
   // One byte of the score in hand
   wire [7:0] score_byte = (b == 2'd0) ? dbg_score[7:0] : (b == 2'd1) ? dbg_score[15:8] : dbg_score[23:16];
@@ -101,6 +122,8 @@ module tv_debug (
         D_DNUM: begin byte_out = {3'd0, ncls_m1} + 8'd1;   send = 1'b1; end
         D_DSC:  begin byte_out = score_byte;               send = 1'b1; end
         D_DEND: begin byte_out = b[0] ? {3'd0, leds} : {4'd0, lastk}; send = 1'b1; end
+        D_BHDR: begin byte_out = 8'hF2;                    send = 1'b1; end
+        D_BDAT: begin byte_out = bist_byte;                send = 1'b1; end
         default: ;
       endcase
     end
@@ -109,6 +132,7 @@ module tv_debug (
   always @(posedge clk) begin
     if (!rst_n || !en) begin
       st    <= D_IDLE;
+      pb    <= 1'b1;                  // the RAM test's result goes first, every time the stream starts
       pf    <= 1'b0;
       pd    <= 1'b0;
       nbits <= 4'd0;
@@ -138,11 +162,15 @@ module tv_debug (
       // The packets
       case (st)
 
-        // The frame packet first: its levels are overwritten sooner
+        // The RAM test's result once, at the start.  Then the frame packet
+        // before the decision's: its levels are overwritten sooner.
         D_IDLE: begin
           i <= 5'd0;
           b <= 2'd0;
-          if (pf) begin
+          if (pb) begin
+            pb <= 1'b0;
+            st <= D_BHDR;
+          end else if (pf) begin
             pf <= 1'b0;
             st <= D_FHDR;
           end else if (pd) begin
@@ -178,6 +206,14 @@ module tv_debug (
         D_DEND: if (send) begin
           b <= 2'd1;
           if (b[0]) st <= D_IDLE;
+        end
+
+        D_BHDR: if (send) st <= D_BDAT;
+
+        // Six bytes
+        D_BDAT: if (send) begin
+          i <= i + 5'd1;
+          if (i == 5'd5) st <= D_IDLE;
         end
 
         default: st <= D_IDLE;

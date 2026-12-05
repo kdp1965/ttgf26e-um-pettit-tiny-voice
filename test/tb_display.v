@@ -11,7 +11,7 @@ module tb_display;
   reg clk = 0, rst_n = 0, en = 1, frame_tick = 0, game_mode = 0;
   reg lbl_start = 0, lbl_valid = 0;
   reg [7:0] lbl_data = 0;
-  reg [4:0] score = 0, best = 0;
+  reg [7:0] score = 0, best = 0;
   wire scl, sda;
   integer checks = 0, fails = 0, i;
 
@@ -132,18 +132,20 @@ module tb_display;
 
     // ---- game mode: best score, a point, this game's score ----
     game_mode = 1;
-    best = 5'd0; score = 5'd0; frames(5);
+    best = 8'h00; score = 8'h00; frames(5);
     check(d0 == 16'h0000 && d1 == 16'h403F && d2 == 16'h0000 && d3 == 16'h003F, "0. and 0");
-    best = 5'd31; score = 5'd7; frames(5);
+    best = 8'h31; score = 8'h07; frames(5);
     check(d0 == 16'h00CF && d1 == 16'h4006 && d2 == 16'h0000 && d3 == 16'h0007, "31. and 7");
-    best = 5'd29; score = 5'd10; frames(5);
+    best = 8'h29; score = 8'h10; frames(5);
     check(d0 == 16'h00DB && d1 == 16'h40EF && d2 == 16'h0006 && d3 == 16'h003F, "29. and 10");
-    best = 5'd18; score = 5'd24; frames(5);
+    best = 8'h18; score = 8'h24; frames(5);
     check(d0 == 16'h0006 && d1 == 16'h40FF && d2 == 16'h00DB && d3 == 16'h00E6, "18. and 24");
-    best = 5'd5; score = 5'd16; frames(5);
+    best = 8'h05; score = 8'h16; frames(5);
     check(d0 == 16'h0000 && d1 == 16'h40ED && d2 == 16'h0006 && d3 == 16'h00FD, "5. and 16");
-    best = 5'd9; score = 5'd3; frames(5);
+    best = 8'h09; score = 8'h03; frames(5);
     check(d1 == 16'h40EF && d3 == 16'h00CF, "9. and 3");
+    best = 8'h99; score = 8'h87; frames(5);
+    check(d0 == 16'h00EF && d1 == 16'h40EF && d2 == 16'h00FF && d3 == 16'h0007, "99. and 87");
 
     // ---- not in use: the lines stay released ----
     en = 0; frames(1);

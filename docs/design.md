@@ -199,7 +199,7 @@ Three things added around the recognizer, none of which changes what it computes
 ### The memory game (`tv_game.v`, `ui_in[4]` high)
 
 The chip shows a sequence of colors, one LED and one tone at a time, and the player says the
-sequence back. Each round the sequence is one color longer, up to 31.
+sequence back. Each round the sequence is one color longer, up to 99.
 
 - Idle, a light runs round the four game colors: red (`uo_out[2]`), blue (`[4]`), yellow
   (`[5]`), white (`[6]`). Green is not in the game.
@@ -211,7 +211,7 @@ sequence back. Each round the sequence is one color longer, up to 31.
   chip did not hear costs nothing and can be said again, but if it misses one and hears the
   next, that next one is the wrong color.
 - A wrong color ends the game: a 110 Hz buzz with all five LEDs blinking, then the number of
-  rounds completed on the LEDs in binary for three seconds. "On" starts a new game; "off"
+  rounds completed on the LEDs in binary (31 at most) for three seconds. "On" starts a new game; "off"
   stops one at any time.
 
 The game reads the LED actions in the flash header, not the words, so other word sets play
@@ -228,8 +228,8 @@ of a game, so the microphone never hears them while the chip listens.
 
 ### A board of its own: display and pixels (`tv_display.v`, `tv_pixels.v`, flash header byte 4)
 
-With the standard QSPI PMOD the pins are as in the tables above. Three bits in the flash
-header move things for a board made for this design. They are off unless the byte has `Ah`
+With the standard QSPI PMOD the pins are as in the tables above. Four bits in the flash
+header change things for a board made for this design. They are off unless the byte has `Ah`
 in its high half, so an erased flash or an older image changes nothing.
 
 | Bit | What changes |
@@ -237,6 +237,7 @@ in its high half, so an erased flash or an older image changes nothing.
 | 0 | `uio[6]` and `uio[7]` become I2C SCL and SDA (open drain, 100 kHz) to an HT16K33 with four 14-segment characters at address 70h, such as Adafruit's alphanumeric backpack |
 | 1 | `uo_out[2]` becomes the data line of five WS2812 pixels |
 | 2 | the debug stream moves to `uo_out[3]`, so `uo_out[7]` keeps the strobe or the game's tone |
+| 3 | in the game, a color the player says right sounds its tone for 0.2 s, as the game with buttons does (off, the chip is silent while it listens, so the microphone never hears the buzzer over the next word) |
 
 **Do not set bit 0 with the standard QSPI PMOD.** Its two RAM chips are selected by
 `uio[6]` and `uio[7]`, and they disturb the flash when those pins move.
@@ -308,7 +309,7 @@ The network's 880 bytes and the filter state's 144 fill the RAM exactly.
 |---|---|
 | 0 .. 2 | the threshold, low byte first |
 | 3 | the number of classes minus one (16 classes at most) |
-| 4 | configuration: `A0h` plus bit 0 an I2C display on `uio[7:6]`, bit 1 WS2812 pixels on `uo_out[2]`, bit 2 the debug stream on `uo_out[3]`; any value without `Ah` in its high half means none of them |
+| 4 | configuration: `A0h` plus bit 0 an I2C display on `uio[7:6]`, bit 1 WS2812 pixels on `uo_out[2]`, bit 2 the debug stream on `uo_out[3]`, bit 3 the game's tone for a color said right; any value without `Ah` in its high half means none of them |
 | 5 .. 7 | how bright the pixels' red, green and blue are (0 to 255 each) |
 | 8 .. 12 | the color of each of the five pixels: bits 1..0 red, 3..2 green, 5..4 blue, each 0 off, 1 a quarter, 2 half, 3 all of that color's level |
 | 13 .. 15 | zero |

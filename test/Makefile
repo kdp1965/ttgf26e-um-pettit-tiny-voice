@@ -4,7 +4,7 @@
 #   python check.py ../runs/<name>/weights.npz [frames]
 #                 a new case from the training data, checked against tv/hw.py;
 #                 SAVE_CI=1 stores it in ci/
-SRC = ../src/tt_um_pettit_tiny_voice.v ../src/tv_frontend.v ../src/tv_flash.v ../src/tv_engine.v ../src/tv_ram.v ../src/tv_game.v ../src/tv_debug.v ../src/tv_display.v ../src/tv_pixels.v
+SRC = ../src/tt_um_pettit_tiny_voice.v ../src/tv_frontend.v ../src/tv_flash.v ../src/tv_engine.v ../src/tv_ram.v ../src/tv_game.v ../src/tv_debug.v ../src/tv_display.v ../src/tv_pixels.v ../src/tv_bist.v
 all:
 	cp ci/samples.hex ci/flash.hex .
 	iverilog -g2012 -o sim.vvp -I ../src -DTV_BEHAVIORAL_RAM -Ptb.NS=`cat ci/ns.txt` $(SRC) tb.v
@@ -51,3 +51,9 @@ display:
 	iverilog -g2012 -o display.vvp ../src/tv_display.v tb_display.v
 	vvp -n display.vvp | tail -5
 .PHONY: display
+
+# The RAM test alone, with a RAM that has faults
+bist:
+	iverilog -g2012 -o bist.vvp ../src/tv_bist.v tb_bist.v
+	vvp -n bist.vvp | tail -5
+.PHONY: bist
