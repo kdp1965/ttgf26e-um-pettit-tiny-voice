@@ -97,6 +97,7 @@ class Stream:
         self.par = [0] * n
         self.score = [0] * layers[-1][0].shape[0]
         self.armed = True
+        self.lastk = 0           # the last word accepted
         self.leds = 0
         self.log = []            # ("L", layer, [outputs]) and ("S", [scores], detected)
 
@@ -137,8 +138,11 @@ class Stream:
         kw = max(range(2, len(s)), key=lambda i: (s[i], -i))      # the first of equal ones
         hit = 0
         if s[kw] - bg > THRESHOLD:
-            if self.armed:
+            # once per utterance: again only after the scores have fallen
+            # back, or when a different word takes over
+            if self.armed or kw != self.lastk:
                 hit = kw
+                self.lastk = kw
                 if kw <= 6:
                     self.leds |= 1 << (kw - 2)
                 elif kw == 7:

@@ -51,6 +51,7 @@ module tv_engine (
   reg signed [23:0] bg, kw;
   reg [3:0] kwi;
   reg armed;
+  reg [3:0] lastk;                    // the last word accepted
   reg [7:0] w_r, a_r;                 // a weight and its input, one clock before they are added
   reg mac;
 
@@ -97,7 +98,7 @@ module tv_engine (
     mac <= 1'b0;
     if (mac) acc <= acc + {{7{prod[16]}}, prod};
     if (!rst_n) begin
-      st <= S_IDLE; L <= 3'd0; par <= 8'd0; pend <= 1'b0; leds <= 5'd0; armed <= 1'b1;
+      st <= S_IDLE; L <= 3'd0; par <= 8'd0; pend <= 1'b0; leds <= 5'd0; armed <= 1'b1; lastk <= 4'd0;
       for (i = 0; i < 8; i = i + 1) wp[i] <= 2'd0;
       for (i = 0; i < 9; i = i + 1) score[i] <= 24'sd0;
     end else begin
@@ -161,8 +162,11 @@ module tv_engine (
         end
         S_DECIDE: begin
           if (margin > $signed({1'b0, TV_THRESHOLD})) begin
-            if (armed) begin
+            // once per utterance: again only after the scores have fallen
+            // back, or when a different word takes over
+            if (armed || kwi != lastk) begin
               heard <= 1'b1;
+              lastk <= kwi;
               if (kwi <= 4'd6) leds <= leds | (5'd1 << (kwi - 4'd2));   // a colour: that one on
               else if (kwi == 4'd7) leds <= 5'b11111;                    // "on"
               else leds <= 5'b00000;                                     // "off"

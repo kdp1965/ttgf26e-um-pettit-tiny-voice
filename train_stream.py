@@ -1,14 +1,15 @@
 """train_stream.py [--arch s64] [--epochs 30] [--qat 12] [--out runs/name]
 
-Trains the network for the way the chip uses it.  The examples are two-second
-windows with a word somewhere in them (data/cache/stream_*.npz).  The loss is
-on the chip's own running score, s = s - (s >> 2) + column score, at every
-output column: the word's class in the half second after the word, silence
-well before and well after it, and nothing asked in between.
+Trains the network for the way the chip uses it.  The examples are three-second
+windows with one to three words one after the other (data/cache/stream_*.npz).
+The loss is on the chip's own running score, s = s - (s >> 2) + column score,
+at every output column: a word's class in the half second after that word,
+silence well away from any word, and nothing asked in between.
 
 The report is the chip's decision rule run on the test windows with integer
 arithmetic: a word is accepted when its score beats silence and unknown by
-the threshold, once per utterance."""
+the threshold, once per utterance (again only after the scores have fallen
+back, or when a different word takes over)."""
 import argparse, json, os, time
 import numpy as np
 import torch
@@ -40,13 +41,18 @@ def load(name):
 
 
 def column_labels(y, start, ncol):
-    """(windows, columns): the class wanted at each column, -1 where nothing is asked"""
-    e = FIRST + STEP * np.arange(ncol)[None, :] - start[:, None]      # frames since the clip started
-    lab = np.full(e.shape, -1, dtype=np.int64)
-    lab[(e < QUIET_BEFORE) | (e >= QUIET_AFTER)] = 0
-    word = (e >= WORD_FROM) & (e <= WORD_TO)
-    lab[word] = np.broadcast_to(y[:, None], e.shape)[word]
-    lab[y == 0] = 0
+    """y, start: (windows, words).  Returns (windows, columns): the class
+    wanted at each column, -1 where nothing is asked."""
+    frame = FIRST + STEP * np.arange(ncol)[None, :]
+    lab = np.zeros((len(y), ncol), dtype=np.int64)
+    for i in range(y.shape[1]):
+        e = frame - start[:, i:i + 1]                         # frames since word i started
+        there = start[:, i:i + 1] > -900
+        lab[there & (e >= QUIET_BEFORE) & (e < QUIET_AFTER)] = -1
+    for i in range(y.shape[1]):
+        e = frame - start[:, i:i + 1]
+        word = (start[:, i:i + 1] > -900) & (e >= WORD_FROM) & (e <= WORD_TO)
+        lab[word] = np.broadcast_to(y[:, i:i + 1], e.shape)[word]
     return lab
 
 
@@ -107,19 +113,20 @@ def run(epochs, lr, tag):
 
 def decide(scores, thr):
     """The chip's rule on integer running scores (windows, columns, 9).
-    Returns the first accepted class per window (0 = none)."""
+    Returns (windows, columns): the class accepted at each column, 0 = none."""
     n = len(scores)
     armed = np.ones(n, dtype=bool)
-    first = np.zeros(n, dtype=np.int64)
+    lastk = np.zeros(n, dtype=np.int64)
+    ev = np.zeros(scores.shape[:2], dtype=np.int64)
     for t in range(scores.shape[1]):
         s = scores[:, t, :]
         bg = s[:, :2].max(1)
         kw = s[:, 2:].argmax(1) + 2
         margin = s[np.arange(n), kw] - bg
-        hit = (margin > thr) & armed
-        first = np.where(hit & (first == 0), kw, first)
+        ev[:, t] = np.where((margin > thr) & (armed | (kw != lastk)), kw, 0)
+        lastk = np.where(ev[:, t] != 0, kw, lastk)
         armed = np.where(margin > thr, False, np.where(margin <= 0, True, armed))
-    return first
+    return ev
 
 
 def stream_scores(layers, x):
@@ -132,11 +139,36 @@ def stream_scores(layers, x):
     return np.stack(out, axis=1)
 
 
-def rates(first, y, start):
-    whole = (start >= 0) & (start + WORD_TO <= 99)       # the word and the half second after it are inside the window
+HEAR_FROM, HEAR_TO = WORD_FROM - 12, WORD_TO + 16     # frames after a word starts in which accepting it counts
+
+
+def rates(ev, y, start):
+    """heard: keywords accepted as themselves in their time; wrong: keyword
+    accepts that no word in the window explains, per keyword spoken; unknown:
+    unknown words during which something was accepted; silence: windows
+    without any word in which something was accepted.  Also heard per class."""
+    ncol = ev.shape[1]
+    frame = FIRST + STEP * np.arange(ncol)[None, :]
+    explained = np.zeros(ev.shape, dtype=bool)
+    heard = np.zeros(y.shape, dtype=bool)
+    during = []
+    for i in range(y.shape[1]):
+        e = frame - start[:, i:i + 1]
+        inside = (start[:, i:i + 1] > -900) & (e >= HEAR_FROM) & (e <= HEAR_TO)
+        match = inside & (ev == y[:, i:i + 1]) & (y[:, i:i + 1] >= 2)
+        explained |= match
+        heard[:, i] = match.any(1)
+        during.append(inside)
+    whole = (start >= 0) & (start + HEAR_TO <= xtr.shape[1] - 1)
     kw = (y >= 2) & whole
-    return dict(heard=float((first[kw] == y[kw]).mean()), wrong=float(((first[kw] != y[kw]) & (first[kw] != 0)).mean()),
-                unknown=float((first[y == 1] != 0).mean()), silence=float((first[y == 0] != 0).mean()))
+    stray = (ev != 0) & ~explained
+    unk = np.stack([(stray & during[i]).any(1) for i in range(y.shape[1])], axis=1)
+    isunk = (y == 1) & whole
+    empty = (start <= -900).all(1)
+    out = dict(heard=float(heard[kw].mean()), wrong=float(stray[~empty].sum() / max(1, kw.sum())),
+               unknown=float(unk[isunk].mean()), silence=float(stray[empty].any(1).mean()))
+    out["per"] = [float(heard[kw & (y == c)].mean()) for c in range(2, ncls)]
+    return out
 
 
 run(args.epochs, args.lr, "float")
@@ -148,7 +180,7 @@ run(args.qat, args.lr / 10, "int  ")
 layers = net.export()
 sc = {n: stream_scores(layers, sets[n][0]) for n in sets}
 print("largest score magnitude: %d (24 bits hold %d)" % (max(int(np.abs(v).max()) for v in sc.values()), 2 ** 23 - 1))
-print("\nthreshold   dev noisy: heard / wrong word / unknown accepted / silence accepted")
+print("\nthreshold   dev noisy: heard / stray accepts per keyword / unknown accepted / silence accepted")
 table = {}
 for thr in (0, 1024, 2048, 3072, 4096, 6144, 8192, 12288, 16384, 24576, 32768, 49152, 65536, 98304, 131072, 196608, 262144):
     r = rates(decide(sc["dev_noisy"], thr), sets["dev_noisy"][1], sets["dev_noisy"][2])
@@ -160,13 +192,10 @@ thr = min(ok) if ok else max(table)
 print("\nthreshold %d:" % thr)
 report = {"arch": args.arch, "threshold": thr}
 for n in sets:
-    first = decide(sc[n], thr)
-    r = rates(first, sets[n][1], sets[n][2])
+    r = rates(decide(sc[n], thr), sets[n][1], sets[n][2])
     report[n] = r
-    y, st = sets[n][1], sets[n][2]
-    whole = (st >= 0) & (st + WORD_TO <= 99)
-    per = " ".join("%s %.2f" % (data.CLASSES[c], (first[(y == c) & whole] == c).mean()) for c in range(2, ncls))
-    print("  %-10s heard %.3f, wrong word %.3f, unknown accepted %.3f, silence accepted %.4f | %s" % (n, r["heard"], r["wrong"], r["unknown"], r["silence"], per))
+    per = " ".join("%s %.2f" % (data.CLASSES[c], v) for c, v in zip(range(2, ncls), r["per"]))
+    print("  %-10s heard %.3f, stray accepts per keyword %.3f, unknown accepted %.3f, silence accepted %.4f | %s" % (n, r["heard"], r["wrong"], r["unknown"], r["silence"], per))
 np.savez(os.path.join(out, "weights.npz"), **{"w%d" % i: l[0] for i, l in enumerate(layers)}, **{"b%d" % i: l[1] for i, l in enumerate(layers)},
          stride=[l[2] for l in layers], dilation=[l[3] for l in layers], threshold=thr)
 json.dump(report, open(os.path.join(out, "report.json"), "w"), indent=1)

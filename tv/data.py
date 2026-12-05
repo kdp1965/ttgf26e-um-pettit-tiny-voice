@@ -4,7 +4,7 @@ and the cached band-level features the network trains on.
     python -m tv.data index      data/mswc_index.csv from the corpus split list
     python -m tv.data audio      decode every clip once -> data/cache/audio_<split>.npz
     python -m tv.data features   augment, run the front end -> data/cache/feat_<split>.npz
-    python -m tv.data stream     two-second windows for streaming training -> data/cache/stream_<split>.npz
+    python -m tv.data stream     three-second windows of one to three words -> data/cache/stream_<split>.npz
 
 Sources:
   Speech Commands v0.02 (data/speech_commands): "on", "off", 33 other words
@@ -223,34 +223,41 @@ def make_features(train_variants=8):
     save("test_clean", [res[train_variants + 3]])
 
 
-# ---- two-second windows, as the chip hears them ---------------------------
+# ---- three-second windows, as the chip hears them --------------------------
 
-WIN = 32000                 # samples in a window: 100 frames
+WIN = 48000                 # samples in a window: 150 frames
+MAXW = 3                    # words in a window, at most
 
 
-def stream_window(clip, noise, rng, clean):
-    """One clip somewhere in two seconds of background.  Returns the window
-    (int16) and the frame at which the clip starts (it may start before the
-    window or run past its end)."""
-    start = int(rng.integers(-6400, 20801))             # -0.4 s .. 1.3 s
+def stream_window(clips, noise, rng, clean):
+    """One to three clips one after the other in three seconds of background.
+    Returns the window (int16) and the frame at which each clip starts (-999
+    for none; a clip may start before the window or run past its end)."""
     x = np.zeros(WIN)
-    if clip is not None:
+    starts = [-999] * MAXW
+    start = int(rng.integers(-6400, 20801))             # the first: -0.4 s .. 1.3 s
+    rms = 0.0
+    for i, clip in enumerate(clips):
         c = clip.astype(np.float64)
         peak = max(1.0, np.abs(c).max())
         c *= db(rng.uniform(-30.0, -1.0)) * 32767.0 / peak
-        rms = max(1.0, np.sqrt((c * c).mean()) * 2.5)
+        rms = max(rms, np.sqrt((c * c).mean()) * 2.5)
         a, b = max(0, start), min(WIN, start + N)
-        x[a:b] = c[a - start:b - start]
-        level = rms * db(-rng.uniform(3.0, 30.0))
+        if b > a:
+            x[a:b] += c[a - start:b - start]
+        starts[i] = start // frontend.HOP
+        start += int(rng.integers(11200, 20801))        # the next word 0.7 s .. 1.3 s later
+    if clips:
+        level = max(1.0, rms) * db(-rng.uniform(3.0, 30.0))
     else:
         level = 32767.0 * db(rng.uniform(-60.0, -8.0))
-    if (clip is None and rng.random() < 0.85) or (clip is not None and not clean and rng.random() < 0.8):
+    if (not clips and rng.random() < 0.85) or (clips and not clean and rng.random() < 0.8):
         n = noise[int(rng.integers(len(noise)))]
         o = int(rng.integers(0, len(n) - WIN))
         seg = n[o:o + WIN].astype(np.float64)
         x += seg / max(1.0, np.sqrt((seg * seg).mean())) * level
     x += rng.standard_normal(WIN) * 32767.0 * db(rng.uniform(-78.0, -58.0))
-    return np.clip(np.round(x), -32768, 32767).astype(np.int16), start // frontend.HOP
+    return np.clip(np.round(x), -32768, 32767).astype(np.int16), starts
 
 
 def _stream_job(args):
@@ -258,29 +265,36 @@ def _stream_job(args):
     d = np.load(os.path.join(CACHE, "audio_%s.npz" % split))
     nz = np.load(os.path.join(CACHE, "noise.npz"))
     noise = [nz[k] for k in nz.files]
-    rng = np.random.default_rng([SPLITS.index(split), variant, int(clean), 99])
+    rng = np.random.default_rng([SPLITS.index(split), variant, int(clean), 77])
     audio, label = d["audio"], d["label"]
+    # a keyword as often as an unknown word among the words that follow the first
+    kw = np.flatnonzero(label >= 2)
     n_sil = max(200, len(audio) // 12)
-    feats, starts = [], []
+    feats, starts, labels = [], [], []
     for i in range(0, len(audio) + n_sil, 1024):
-        ws = [stream_window(audio[j] if j < len(audio) else None, noise, rng, clean) for j in range(i, min(i + 1024, len(audio) + n_sil))]
-        feats.append(frontend.features(np.stack([w[0] for w in ws])))
-        starts += [w[1] for w in ws]
-    y = np.concatenate([label, np.zeros(n_sil, dtype=np.int8)])
-    word = np.concatenate([d["word"], np.array(["_silence_"] * n_sil)])
-    src = np.concatenate([d["source"], np.array(["noise"] * n_sil)])
-    return np.concatenate(feats), y, np.array(starts, dtype=np.int16), word, src
+        ws = []
+        for j in range(i, min(i + 1024, len(audio) + n_sil)):
+            if j >= len(audio):
+                ids = []
+            else:
+                extra = int(rng.choice([0, 1, 2], p=[0.4, 0.35, 0.25]))
+                ids = [j] + [int(rng.choice(kw)) if rng.random() < 0.5 else int(rng.integers(len(audio))) for _ in range(extra)]
+            w, st = stream_window([audio[k] for k in ids], noise, rng, clean)
+            ws.append(w)
+            starts.append(st)
+            labels.append([int(label[k]) for k in ids] + [0] * (MAXW - len(ids)))
+        feats.append(frontend.features(np.stack(ws)))
+    return np.concatenate(feats), np.array(labels, dtype=np.int8), np.array(starts, dtype=np.int16)
 
 
-def make_stream(train_variants=6):
+def make_stream(train_variants=5):
     jobs = [("train", v, False) for v in range(train_variants)]
     jobs += [("dev", 0, False), ("dev", 1, True), ("test", 0, False), ("test", 1, True)]
     with Pool(5) as pool:
         res = pool.map(_stream_job, jobs)
     def save(name, parts):
         np.savez(os.path.join(CACHE, "stream_%s.npz" % name), x=np.concatenate([p[0] for p in parts]),
-                 y=np.concatenate([p[1] for p in parts]), start=np.concatenate([p[2] for p in parts]),
-                 word=np.concatenate([p[3] for p in parts]), source=np.concatenate([p[4] for p in parts]))
+                 y=np.concatenate([p[1] for p in parts]), start=np.concatenate([p[2] for p in parts]))
         print(name, sum(len(p[0]) for p in parts), "windows")
     save("train", res[:train_variants])
     for i, name in enumerate(("dev_noisy", "dev_clean", "test_noisy", "test_clean")):
