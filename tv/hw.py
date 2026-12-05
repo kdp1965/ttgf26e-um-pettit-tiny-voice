@@ -22,11 +22,19 @@ import numpy as np
 from . import frontend
 
 SHIFT = 6
-THRESHOLD = 4096          # a keyword must beat silence and unknown by this much (in score units)
+THRESHOLD = 4096          # a keyword must beat silence and unknown by this much (in score units);
+                          # load_layers replaces it with the one saved with the weights
+
+
+def set_threshold(v):
+    global THRESHOLD
+    THRESHOLD = int(v)
 
 
 def load_layers(path):
     w = np.load(path)
+    if "threshold" in w.files:
+        set_threshold(w["threshold"])
     n = len(w["stride"])
     return [(w["w%d" % i], w["b%d" % i], int(w["stride"][i]), int(w["dilation"][i])) for i in range(n)]
 

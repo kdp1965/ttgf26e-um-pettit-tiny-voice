@@ -54,11 +54,15 @@ class FloatNet(nn.Module):
             c = co
         self.fc = nn.Conv1d(c, n_out, 1)
 
-    def forward(self, x):
+    def columns(self, x):
+        """(batch, 9, columns): the scores of every output column"""
         a = x.transpose(1, 2) / A_STEP
         for conv, bn in zip(self.conv, self.bn):
             a = bn(conv(a)).clamp(0, 255 / A_STEP)
-        return self.fc(a).sum(dim=2)
+        return self.fc(a)
+
+    def forward(self, x):
+        return self.columns(x).sum(dim=2)
 
     def fold_into(self, net):
         with torch.no_grad():
@@ -102,7 +106,11 @@ class Net(nn.Module):
 
     def forward(self, x):
         """x: (batch, frames, 16) band levels as numbers 0..255.  Returns
-        (batch, 9) scores in units of 1/2048 * columns (so: the integer scores)."""
+        (batch, 9): the scores summed over the columns (* 2048 = the integers)."""
+        return self.columns(x).sum(dim=2)
+
+    def columns(self, x):
+        """(batch, 9, columns): the scores of every output column"""
         a = x.transpose(1, 2) / A_STEP
         n = len(self.spec)
         for i, (co, k, s, d) in enumerate(self.spec):
@@ -112,7 +120,7 @@ class Net(nn.Module):
             if self.quant:
                 a = _ste(a, torch.floor(acc * A_STEP).clamp(0, 255) / A_STEP)
         w, b = self.qw(n)
-        return F.conv1d(a, w, b).sum(dim=2)          # real scores; * 2048 = the integer scores
+        return F.conv1d(a, w, b)
 
     def export(self):
         """The integer weights: a list of (w int8 [out, in, k], b int16 [out], stride, dilation)."""
@@ -127,9 +135,36 @@ class Net(nn.Module):
         return sum(w.numel() + b.numel() for w, b in zip(self.w, self.b))
 
 
-def infer_int(layers, x):
+def leaky(cols, quant):
+    """The chip's running score, s = s - (s >> 2) + column score, for every
+    column.  cols: (batch, 9, columns) real scores.  With quant the shift is
+    the integer one (on the scores * 2048), passed straight through for the
+    gradient."""
+    s = torch.zeros_like(cols[:, :, 0])
+    out = []
+    for t in range(cols.shape[2]):
+        if quant:
+            si = s * B_STEP
+            s = _ste(s * 0.75, (si - torch.floor(si / 4)) / B_STEP) + cols[:, :, t]
+        else:
+            s = s * 0.75 + cols[:, :, t]
+        out.append(s)
+    return torch.stack(out, dim=2)
+
+
+def column_frames(spec):
+    """(first, step): output column j ends at input frame first + step * j."""
+    rf, jump = 1, 1
+    for (co, k, s, d) in spec:
+        rf += (k - 1) * d * jump
+        jump *= s
+    return rf - 1, jump
+
+
+def infer_int(layers, x, columns=False):
     """Integer inference with numpy, independent of torch.  layers: from
-    Net.export().  x: uint8 (clips, frames, 16).  Returns int64 (clips, 9)."""
+    Net.export().  x: uint8 (clips, frames, 16).  Returns int64 (clips, 9),
+    or with columns=True (clips, 9, columns)."""
     a = np.asarray(x, dtype=np.int64).transpose(0, 2, 1)             # (clips, channels, frames)
     for li, (w, b, s, d) in enumerate(layers):
         w = w.astype(np.int64)
@@ -141,5 +176,5 @@ def infer_int(layers, x):
             acc += np.einsum("oc,nct->not", w[:, :, j], seg)
         acc += b.astype(np.int64)[None, :, None]
         if li == len(layers) - 1:
-            return acc.sum(axis=2)
+            return acc if columns else acc.sum(axis=2)
         a = np.clip(acc >> SHIFT, 0, 255)
