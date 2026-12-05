@@ -106,6 +106,13 @@ def run(mode):
                 cur ^= 1
     finally:
         micropython.kbd_intr(3)
+        # Stop the two channels before closing them: closing one that is
+        # still running, chained to the other, leaves the DMA in a state in
+        # which later runs play nothing until the board is power-cycled.
+        for i in (0, 1):
+            dma[i].ctrl = ctrl(i, False)
+        for i in (0, 1):
+            dma[i].active(0)
         sm.active(0)
         dma[0].close(); dma[1].close()
         Pin(G("ui_in0"), Pin.IN); Pin(G("ui_in1"), Pin.IN)
