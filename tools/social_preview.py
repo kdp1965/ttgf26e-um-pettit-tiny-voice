@@ -50,7 +50,7 @@ o.append('<rect width="%d" height="%d" fill="url(#bg)"/><rect width="%d" height=
 # ---- title ----
 o.append('<text x="64" y="86" font-size="19" font-weight="600" letter-spacing="6" fill="#ff8c42">TINY TAPEOUT  ·  GF180MCU  ·  3 x 4 TILES</text>')
 o.append('<text x="60" y="176" font-size="92" font-weight="700" fill="url(#title)" letter-spacing="-1">Tiny Voice</text>')
-o.append('<text x="64" y="222" font-size="25" fill="#b9b4d6">A neural network that hears colour words, in 53,000 bytes of weights.</text>')
+o.append('<text x="64" y="222" font-size="25" fill="#b9b4d6">A neural network that hears color words, in 53,000 bytes of weights.</text>')
 
 # ---- spectrogram: 16 bands x 102 frames (2 seconds), low bands at the bottom ----
 X0, Y0, CW, CH, GAP = 64, 300, 6.6, 15.2, 1.4
