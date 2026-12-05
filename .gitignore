@@ -22,3 +22,5 @@ test/gl*_rtl/
 test/gl*_net/
 test/gl*.log
 *.swp
+test/uart.txt
+test/game.vvp

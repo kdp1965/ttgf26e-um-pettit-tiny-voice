@@ -53,7 +53,21 @@ module tv_engine (
     // The result
     output reg  [4:0]  leds,          // the five LEDs
     output reg  [3:0]  lastk,         // the class of the last word accepted (0: none yet)
-    output reg         heard          // one clock: a word has just been accepted
+    output reg         heard,         // one clock: a word has just been accepted
+
+    // For the game: what the flash header says the accepted class does
+    output reg         act_valid,     // one clock: act_op and act_mask are the word's
+    output reg  [1:0]  act_op,        // 0 turn on, 1 turn off, 2 show exactly, 3 toggle
+    output reg  [4:0]  act_mask,      // which LEDs
+
+    // For the debug stream
+    output reg         decided,       // one clock: a decision is complete; leds and lastk are final
+    output reg  [3:0]  ncls_m1,       // the number of classes, minus one (from the flash header)
+    input  wire [3:0]  dbg_sel,       // which class's running score ...
+    output wire [23:0] dbg_score,     // ... is this (valid between decisions)
+
+    // For the game's random numbers: a bit that depends on the sound
+    output wire        noise
 );
 
   `include "net_params.vh"
@@ -113,7 +127,6 @@ module tv_engine (
 
   // From the flash header
   reg        [23:0] thr;              // the threshold
-  reg        [3:0]  ncls_m1;          // the number of classes, minus one
   reg        [1:0]  hb;               // which header byte is next
 
   // The scores are a ring of 16 that turns once per class, so that the one
@@ -195,6 +208,12 @@ module tv_engine (
   wire signed [24:0] margin  = {kw[23], kw} - {bg[23], bg};
   wire               accept  = margin > $signed({1'b0, thr});
 
+  // Between decisions the ring is at rest: class c's score is score[c]
+  assign dbg_score = score[dbg_sel];
+
+  // The low bit of the sum in hand: it follows the weights and the sound
+  assign noise     = acc[0];
+
   // ---------------------------------------------------------------------
   // The state machine
   // ---------------------------------------------------------------------
@@ -203,10 +222,12 @@ module tv_engine (
   always @(posedge clk) begin
 
     // One-clock signals
-    f_start <= 1'b0;
-    f_stop  <= 1'b0;
-    heard   <= 1'b0;
-    mac     <= 1'b0;
+    f_start   <= 1'b0;
+    f_stop    <= 1'b0;
+    heard     <= 1'b0;
+    mac       <= 1'b0;
+    act_valid <= 1'b0;
+    decided   <= 1'b0;
 
     // The pair registered in the last clock is added now
     if (mac) acc <= acc + {{7{prod[16]}}, prod};
@@ -214,6 +235,7 @@ module tv_engine (
     if (!rst_n) begin
       st    <= S_IDLE;
       L     <= 3'd0;
+      acc   <= 24'sd0;                // only so that `noise` is defined from the start
       par   <= 8'd0;
       pend  <= 1'b0;
       leds  <= 5'd0;
@@ -370,12 +392,14 @@ module tv_engine (
         // A word is accepted once per utterance: again only after the scores
         // have fallen back (margin <= 0), or when a different word takes over
         S_DECIDE: begin
-          st <= S_IDLE;
+          st      <= S_IDLE;
+          decided <= 1'b1;
           if (accept) begin
             if (armed || kwi != lastk) begin
-              heard <= 1'b1;
-              lastk <= kwi;
-              st    <= S_ACT;
+              heard   <= 1'b1;
+              lastk   <= kwi;
+              st      <= S_ACT;
+              decided <= 1'b0;                  // not yet: the LEDs change first
             end
             armed <= 1'b0;
           end else if (margin <= 25'sd0) armed <= 1'b1;
@@ -397,8 +421,12 @@ module tv_engine (
             2'd2:    leds <= f_data[4:0];
             default: leds <= leds ^  f_data[4:0];
           endcase
-          f_stop <= 1'b1;
-          st     <= S_IDLE;
+          act_valid <= 1'b1;
+          act_op    <= f_data[6:5];
+          act_mask  <= f_data[4:0];
+          decided   <= 1'b1;
+          f_stop    <= 1'b1;
+          st        <= S_IDLE;
         end
 
         default: st <= S_IDLE;

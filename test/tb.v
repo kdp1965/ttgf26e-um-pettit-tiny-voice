@@ -17,7 +17,15 @@ module tb;
 
   wire [7:0] uo, uio_out, uio_oe;
   integer gain = 0;                    // the ui_in[3:2] setting
-  initial if ($value$plusargs("gain=%d", gain)) ;
+  integer game = 0;                    // ui_in[4]
+  integer debug = 0;                   // ui_in[5]
+  integer bank = 0;                    // ui_in[7:6]
+  initial begin
+    if ($value$plusargs("gain=%d", gain)) ;
+    if ($value$plusargs("game=%d", game)) ;
+    if ($value$plusargs("debug=%d", debug)) ;
+    if ($value$plusargs("bank=%d", bank)) ;
+  end
   reg sd = 1'b0;
   reg [3:0] fq = 4'h0;
   reg f_drive = 1'b0;
@@ -30,7 +38,7 @@ module tb;
 `ifdef GL_TEST
       .VPWR(VPWR), .VGND(VGND),
 `endif
-      .ui_in({4'b0, gain[1:0], 1'b0, sd}), .uo_out(uo), .uio_in(uio_in), .uio_out(uio_out), .uio_oe(uio_oe),
+      .ui_in({bank[1:0], debug[0], game[0], gain[1:0], 1'b0, sd}), .uo_out(uo), .uio_in(uio_in), .uio_out(uio_out), .uio_oe(uio_oe),
       .ena(1'b1), .clk(clk), .rst_n(rst_n)
   );
 
@@ -99,7 +107,31 @@ module tb;
   end
   always @(negedge clk) begin
     cyc = cyc + 1;
-    if (rst_n && uo[7:2] !== uo_d) begin $fdisplay(fp, "P %0d %b", cyc, uo[7:2]); uo_d = uo[7:2]; end
+    // (with the debug stream on, uo_out[7] is the stream: it is decoded below)
+    if (rst_n && {uo[7] & ~debug[0], uo[6:2]} !== uo_d) begin
+      $fdisplay(fp, "P %0d %b", cyc, {uo[7] & ~debug[0], uo[6:2]});
+      uo_d = {uo[7] & ~debug[0], uo[6:2]};
+    end
+  end
+
+  // ---- the debug stream: 115200 baud, a bit is 142 clocks; every byte goes to uart.txt ----
+  integer fu, ub;
+  reg [7:0] ubyte;
+  initial begin
+    fu = $fopen("uart.txt", "w");
+    @(posedge rst_n);
+    forever begin
+      @(negedge uo[7]);
+      if (debug && rst_n) begin
+        repeat (71) @(negedge clk);                 // the middle of the start bit
+        for (ub = 0; ub < 8; ub = ub + 1) begin
+          repeat (142) @(negedge clk);
+          ubyte[ub] = uo[7];
+        end
+        repeat (142) @(negedge clk);                // the stop bit
+        $fdisplay(fu, "%02x", ubyte);
+      end
+    end
   end
 `ifdef GL_TEST
   always @(posedge dut.\ram.ram0 .CLK) if (live && !dut.\ram.ram0 .CEN && !dut.\ram.ram0 .GWEN) $fdisplay(fw, "W %0d %0d", dut.\ram.ram0 .A, dut.\ram.ram0 .D);
@@ -139,14 +171,14 @@ module tb;
 
   initial begin
     $readmemh("samples.hex", smem);
-    $readmemh("flash.hex", fmem);
+    #1 $readmemh("flash.hex", fmem, bank * 65536);     // the image is in the bank the pins choose
     repeat (40) @(negedge clk);
     rst_n = 1'b1;
     repeat ((NS + 1) * 1024 + 300000) @(negedge clk);
 `ifndef GL_TEST
     $fclose(f);
 `endif
-    $fclose(fw); $fclose(fp);
+    $fclose(fw); $fclose(fp); $fclose(fu);
     $finish;
   end
 endmodule

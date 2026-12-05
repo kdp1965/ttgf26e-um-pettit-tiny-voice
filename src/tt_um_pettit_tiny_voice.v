@@ -5,6 +5,9 @@
 //   ui_in[0]     microphone SD
 //   ui_in[1]     what uo_out[6:2] shows: 0 the LEDs, 1 the class of the last word
 //   ui_in[3:2]   microphone gain: 0 x1, 1 x4, 2 x16, 3 x64
+//   ui_in[4]     game mode: the LEDs and uo_out[7] belong to the memory game
+//   ui_in[5]     debug stream: uo_out[7] is a 115200 baud serial output
+//   ui_in[7:6]   weight bank: which 64 KB of the flash holds the header and weights
 //
 //   uo_out[0]    microphone SCK (clk/16)
 //   uo_out[1]    microphone WS (clk/1024)
@@ -12,7 +15,8 @@
 //                yellow, white); or with ui_in[1] high, [5:2] the class number
 //                of the last word accepted and [6] high once there has been one
 //   uo_out[7]    changes level every time a word is accepted: the strobe for
-//                either view
+//                either view.  In game mode, the game's tone (a square wave for
+//                a buzzer); with the debug stream on, the stream.
 //
 //   uio          QSPI flash with the weights, on the pinout of the Tiny Tapeout
 //                QSPI PMOD: [0] CS, [1] D0, [2] D1, [3] SCK, [4] D2, [5] D3;
@@ -27,6 +31,8 @@
 //   tv_engine     the network: RAM and flash -> scores -> accepted words, LEDs
 //   tv_flash      the flash as a stream of bytes
 //   tv_ram        1 KB shared by the front end and the engine
+//   tv_game       the memory game played by voice (ui_in[4])
+//   tv_debug      band levels and scores as a serial stream (ui_in[5])
 `default_nettype none
 
 module tt_um_pettit_tiny_voice (
@@ -88,6 +94,28 @@ module tt_um_pettit_tiny_voice (
   wire [3:0]  lastk;
   wire        heard;
 
+  // Engine -> game
+  wire        act_valid;
+  wire [1:0]  act_op;
+  wire [4:0]  act_mask;
+  wire        noise;
+  wire [4:0]  game_leds;
+  wire        game_tone;
+
+  // Engine <-> debug stream, and its RAM reads
+  wire        decided;
+  wire [3:0]  ncls_m1;
+  wire [3:0]  dbg_sel;
+  wire [23:0] dbg_score;
+  wire        d_req;
+  wire [9:0]  d_addr;
+  wire        dbg_tx;
+
+  // The mode pins
+  wire        game_mode  = ui_in[4];
+  wire        debug_mode = ui_in[5];
+  wire [1:0]  bank       = ui_in[7:6];
+
   // The pins
   wire        mic_sck;
   wire        mic_ws;
@@ -134,14 +162,22 @@ module tt_um_pettit_tiny_voice (
       .r_rdata   (r_rdata),
       .leds      (leds),
       .lastk     (lastk),
-      .heard     (heard)
+      .heard     (heard),
+      .act_valid (act_valid),
+      .act_op    (act_op),
+      .act_mask  (act_mask),
+      .decided   (decided),
+      .ncls_m1   (ncls_m1),
+      .dbg_sel   (dbg_sel),
+      .dbg_score (dbg_score),
+      .noise     (noise)
   );
 
   tv_flash fl (
       .clk  (clk),
       .rst_n(rst_s),
       .start(f_start),
-      .addr (f_addr),
+      .addr ({6'd0, bank, f_addr[15:0]}),     // the header and weights fit in 64 KB
       .stop (f_stop),
       .pre  (f_pre),
       .valid(f_valid),
@@ -153,14 +189,48 @@ module tt_um_pettit_tiny_voice (
       .din  ({uio_in[5], uio_in[4], uio_in[2], uio_in[1]})
   );
 
-  // The engine has the RAM whenever it asks; the front end waits
+  // The engine has the RAM whenever it asks; the front end waits for the
+  // engine, and the debug stream (which only reads) for both
   tv_ram ram (
       .clk  (clk),
-      .en   (e_req | m_req),
-      .addr (e_req ? e_addr  : m_addr),
-      .we   (e_req ? e_we    : m_we),
+      .en   (e_req | m_req | d_req),
+      .addr (e_req ? e_addr  : m_req ? m_addr  : d_addr),
+      .we   (e_req ? e_we    : m_req ? m_we    : 1'b0),
       .wdata(e_req ? e_wdata : m_wdata),
       .rdata(r_rdata)
+  );
+
+  // The microphone's data bit stirs the game's random numbers too
+  tv_game game (
+      .clk       (clk),
+      .rst_n     (rst_s),
+      .en        (game_mode),
+      .frame_tick(frame_tick),
+      .act_valid (act_valid),
+      .act_op    (act_op),
+      .act_mask  (act_mask),
+      .noise     (noise ^ ui_in[0]),
+      .leds      (game_leds),
+      .tone      (game_tone)
+  );
+
+  tv_debug dbg (
+      .clk       (clk),
+      .rst_n     (rst_s),
+      .en        (debug_mode),
+      .frame_tick(frame_tick),
+      .feat_base (feat_base),
+      .decided   (decided),
+      .ncls_m1   (ncls_m1),
+      .dbg_sel   (dbg_sel),
+      .dbg_score (dbg_score),
+      .lastk     (lastk),
+      .leds      (leds),
+      .d_req     (d_req),
+      .d_addr    (d_addr),
+      .d_grant   (d_req & ~e_req & ~m_req),
+      .d_rdata   (r_rdata),
+      .tx        (dbg_tx)
   );
 
   // ---------------------------------------------------------------------
@@ -174,14 +244,18 @@ module tt_um_pettit_tiny_voice (
     if (!rst_s) heard_t <= 1'b0;
     else if (heard) heard_t <= ~heard_t;
 
-  // The LEDs, or the class of the last word and "there has been one"
-  wire [4:0]  view = ui_in[1] ? {|lastk, lastk} : leds;
+  // The LEDs, or the class of the last word and "there has been one"; in
+  // game mode, the game's LEDs
+  wire [4:0]  view = game_mode ? game_leds : ui_in[1] ? {|lastk, lastk} : leds;
 
-  assign uo_out  = {heard_t, view, mic_ws, mic_sck};
+  // The strobe; the debug stream when that is on; else, in game mode, the tone
+  wire        out7 = debug_mode ? dbg_tx : game_mode ? game_tone : heard_t;
+
+  assign uo_out  = {out7, view, mic_ws, mic_sck};
   assign uio_out = {2'b11, dout[3], dout[2], sck,  dout[1], dout[0], cs_n};
   assign uio_oe  = {2'b11, doe[3],  doe[2],  1'b1, doe[1],  doe[0],  1'b1};
 
-  wire _unused = &{ena, ui_in[7:4], uio_in[7:6], uio_in[3], uio_in[0], 1'b0};
+  wire _unused = &{ena, uio_in[7:6], uio_in[3], uio_in[0], f_addr[23:16], 1'b0};
 
 endmodule
 

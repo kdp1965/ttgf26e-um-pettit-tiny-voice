@@ -4,12 +4,12 @@
 #   python check.py ../runs/<name>/weights.npz [frames]
 #                 a new case from the training data, checked against tv/hw.py;
 #                 SAVE_CI=1 stores it in ci/
-SRC = ../src/tt_um_pettit_tiny_voice.v ../src/tv_frontend.v ../src/tv_flash.v ../src/tv_engine.v ../src/tv_ram.v
+SRC = ../src/tt_um_pettit_tiny_voice.v ../src/tv_frontend.v ../src/tv_flash.v ../src/tv_engine.v ../src/tv_ram.v ../src/tv_game.v ../src/tv_debug.v
 all:
 	cp ci/samples.hex ci/flash.hex .
 	iverilog -g2012 -o sim.vvp -I ../src -DTV_BEHAVIORAL_RAM -Ptb.NS=`cat ci/ns.txt` $(SRC) tb.v
-	vvp -n sim.vvp +gain=`cat ci/gain.txt` > /dev/null
-	cmp trace.txt ci/expected.txt && echo "the same: `wc -l < trace.txt` lines"
+	vvp -n sim.vvp `cat ci/plus.txt` > /dev/null
+	cmp trace.txt ci/expected.txt && cmp uart.txt ci/uart.txt && echo "the same: `wc -l < trace.txt` lines, `wc -l < uart.txt` bytes of debug stream"
 clean:
 	rm -f sim.vvp trace.txt samples.hex flash.hex
 .PHONY: all clean
@@ -26,8 +26,7 @@ NETLIST ?= ../local_build/pnl/tt_um_pettit_tiny_voice.pnl.v
 SC = $(PDK_ROOT)/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/verilog
 RAMV = ../macros/gf180mcu_ocd_ip_sram__sram1024x8m8wm1/gf180mcu_ocd_ip_sram__sram1024x8m8wm1.v
 NS ?= $(shell cat ci/ns.txt)
-GAIN ?= $(shell cat ci/gain.txt)
-PLUS = +gain=$(GAIN) $(if $(RAMINIT),+raminit=$(RAMINIT),)
+PLUS = $(shell cat ci/plus.txt) $(if $(RAMINIT),+raminit=$(RAMINIT),)
 GLDEF ?=
 G ?= gl
 gl:
@@ -38,5 +37,11 @@ gl:
 	python3 ../tools/gl_cells.py $(SC)/gf180mcu_fd_sc_mcu7t5v0.v $(G)_net/cells.v
 	iverilog -g2012 -o $(G)_net/sim.vvp -DGL_TEST -DFUNCTIONAL -DUSE_POWER_PINS -DUNIT_DELAY=\#1 -Ptb.NS=$(NS) $(GLDEF) gl_timescale.v $(SC)/primitives.v $(G)_net/cells.v gl_timescale.v $(G)_net/netlist.v $(RAMV) tb.v
 	cd $(G)_rtl && vvp -n sim.vvp $(PLUS) > run.log & cd $(G)_net && vvp -n sim.vvp $(PLUS) > run.log; wait
-	cmp $(G)_rtl/ram_writes.txt $(G)_net/ram_writes.txt && cmp $(G)_rtl/pins.txt $(G)_net/pins.txt && echo "the same: `wc -l < $(G)_net/ram_writes.txt` RAM writes, `wc -l < $(G)_net/pins.txt` output changes"
+	cmp $(G)_rtl/ram_writes.txt $(G)_net/ram_writes.txt && cmp $(G)_rtl/pins.txt $(G)_net/pins.txt && cmp $(G)_rtl/uart.txt $(G)_net/uart.txt && echo "the same: `wc -l < $(G)_net/ram_writes.txt` RAM writes, `wc -l < $(G)_net/pins.txt` output changes, `wc -l < $(G)_net/uart.txt` bytes of debug stream"
 .PHONY: gl
+
+# The memory game alone, with a player that reads the LEDs and answers
+game:
+	iverilog -g2012 -o game.vvp ../src/tv_game.v tb_game.v
+	vvp -n game.vvp | tail -3
+.PHONY: game

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""live.py [--port=/dev/cu.usbmodem...] [--gain=1.0] [--chipgain=0] [--leds] [--file=CLIP.raw] [--noreset]
+"""live.py [--port=/dev/cu.usbmodem...] [--gain=1.0] [--chipgain=0] [--leds] [--game] [--bank=0] [--file=CLIP.raw] [--noreset]
 
 Say words to Tiny Voice on the FPGA breakout.  This computer's microphone is
 captured at 16 kHz and streamed over the board's USB serial port; the board's
@@ -12,6 +12,10 @@ design accepts is printed.  Ctrl-C stops.
 --gain=G     multiply the samples on this computer (the level meter should
              peak around -15 dB)
 --chipgain=N the design's own gain setting, ui_in[3:2]: 0 x1, 1 x4, 2 x16, 3 x64
+--game       the memory game (ui_in[4]): say "on", watch the colors, say them
+             back; "off" stops.  The game's tones are played on this computer,
+             since the demo board has no buzzer on uo_out[7].
+--bank=N     which 64 KB of the flash holds the weights (ui_in[7:6])
 --file=F     stream a file of 16-bit little-endian 16 kHz samples instead of
              the microphone (a test of the path)
 
@@ -54,13 +58,23 @@ def mic():
     mov(pins, null)
     wrap()
 
-def run(mode, chipgain):
+def run(mode, chipgain, game, bank):
     tt.shuttle.tt_um_pettit_tiny_voice.enable()
     tt.clock_project_PWM(16384000)
     tt.reset_project(True)
     Pin(G("ui_in1"), Pin.OUT, value=mode)
     Pin(G("ui_in2"), Pin.OUT, value=chipgain & 1)
     Pin(G("ui_in3"), Pin.OUT, value=(chipgain >> 1) & 1)
+    Pin(G("ui_in4"), Pin.OUT, value=game)
+    Pin(G("ui_in5"), Pin.OUT, value=0)
+    Pin(G("ui_in6"), Pin.OUT, value=bank & 1)
+    Pin(G("ui_in7"), Pin.OUT, value=(bank >> 1) & 1)
+    # in game mode uo_out[7] is the tone: count its edges to know when one sounds
+    edges = [0]
+    def edge(p):
+        edges[0] += 1
+    if game:
+        Pin(G("uo_out7"), Pin.IN).irq(handler=edge, trigger=Pin.IRQ_RISING)
     rp2.PIO(1).gpio_base(Pin(16))
     sm = rp2.StateMachine(4, mic, out_base=Pin(G("ui_in0")), in_base=Pin(G("uo_out0")))
     N = %d
@@ -94,9 +108,18 @@ def run(mode, chipgain):
         stats[0] += 1; stats[1] = max(stats[1], time.ticks_diff(time.ticks_ms(), t0)); stats[2] += late
         return 1
     last = -1
+    seen = [0, 0, time.ticks_ms()]
     def poll():
         nonlocal last
         v = (int(tt.uo_out.value) >> 2) & 0x3f
+        if game:
+            # the LEDs, and whether the tone has been sounding (edges in the last 30 ms)
+            now = time.ticks_ms()
+            if time.ticks_diff(now, seen[2]) >= 30:
+                seen[1] = 1 if edges[0] - seen[0] >= 2 else 0
+                seen[0] = edges[0]
+                seen[2] = now
+            v = (v & 0x1f) | (seen[1] << 5)
         if v != last:
             if last != -1:
                 sys.stdout.write("E %%d\n" %% v)
@@ -128,7 +151,9 @@ def run(mode, chipgain):
         abort()
         sm.active(0)
         dma[0].close(); dma[1].close()
-        for n in ("ui_in0", "ui_in1", "ui_in2", "ui_in3"):
+        if game:
+            Pin(G("uo_out7"), Pin.IN).irq(handler=None)
+        for n in ("ui_in0", "ui_in1", "ui_in2", "ui_in3", "ui_in4", "ui_in5", "ui_in6", "ui_in7"):
             Pin(G(n), Pin.IN)
     sys.stdout.write("S %%d %%d %%d\n" %% tuple(stats))
     sys.stdout.write("DONE\n")
@@ -155,6 +180,24 @@ def main():
     port = opt.get("port") or "/dev/" + sorted(p for p in os.listdir("/dev") if p.startswith("cu.usbmodem"))[0]
     gain = float(opt.get("gain", 1.0))
     leds_mode = "leds" in opt
+    game = "game" in opt
+    bank = int(opt.get("bank", 0))
+    if game:
+        leds_mode = True
+    TONES = {1: 310.0, 4: 209.0, 8: 252.0, 16: 415.0, 31: 110.0}       # by LED pattern
+
+    def beep(pattern):
+        """The game's tone for an LED pattern, on this computer's speaker."""
+        f = TONES.get(pattern)
+        if f is None or stream is None:
+            return
+        import sounddevice as sd
+        n = np.arange(int(0.34 * 44100))
+        w = 0.15 * np.sign(np.sin(2 * np.pi * f * n / 44100.0)) * np.minimum(1.0, (len(n) - n) / 800.0)
+        try:
+            sd.play(w.astype(np.float32), 44100)
+        except Exception:
+            pass
     rev = np.zeros(65536, dtype=np.uint16)
     v = np.arange(65536, dtype=np.uint32)
     for b in range(16):
@@ -206,7 +249,7 @@ def main():
             time.sleep(0.2)
         time.sleep(2.5)
         t = connect()
-    t.exec_raw_no_follow(BOARD + "\nrun(%d, %d)\n" % (0 if leds_mode else 1, int(opt.get("chipgain", 0))))
+    t.exec_raw_no_follow(BOARD + "\nrun(%d, %d, %d, %d)\n" % (0 if leds_mode else 1, int(opt.get("chipgain", 0)), int(game), bank))
     ser = t.serial
     print("loading the design...", flush=True)
     line, started, stop, peak, leds, sent = b"", False, False, 0.0, 0, 0
@@ -224,7 +267,8 @@ def main():
                     started = True
                     if stream:
                         stream.start()
-                    print("listening: say red, green, blue, yellow, white, on or off.  Ctrl-C stops.", flush=True)
+                    print('the game: say "on" to start, then say the colors back (red, blue, yellow, white); "off" stops.  Ctrl-C quits.' if game
+                          else "listening: say red, green, blue, yellow, white, on or off.  Ctrl-C stops.", flush=True)
                 blk = None
                 if not stop:
                     while stream and q.qsize() > 6:   # the board is a little slower than the microphone: drop what is stale
@@ -247,7 +291,25 @@ def main():
             elif text.startswith(b"E "):
                 v = int(text[2:])
                 stamp = "%6.1f s" % (sent * BLOCK / 16000.0)
-                if leds_mode:
+                if game:
+                    new, sounding = v & 31, (v >> 5) & 1
+                    names = [n for i, n in enumerate(("red", "green", "blue", "yellow", "white")) if new >> i & 1]
+                    if sounding and new == 31:
+                        what = "WRONG: game over"
+                    elif sounding and names:
+                        what = "shows  " + names[0].upper()
+                    elif len(names) == 1:
+                        what = "heard  " + names[0]
+                    elif names:
+                        what = "LEDs %s (the score, in binary: %d)" % (", ".join(names), new)
+                    else:
+                        what = None
+                    if sounding and new != leds:
+                        beep(new)
+                    if what:
+                        print("\r%s  %-50s" % (stamp, what), flush=True)
+                    leds = new
+                elif leds_mode:
                     new = v & 31
                     names = [n for i, n in enumerate(("red", "green", "blue", "yellow", "white")) if new >> i & 1]
                     print("\r%s  LEDs: %-40s" % (stamp, ", ".join(names) or "all off"), flush=True)
