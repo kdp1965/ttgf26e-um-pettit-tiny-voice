@@ -44,6 +44,11 @@
 // uo_out[6:2], until the first word is accepted; the debug stream's first
 // packet has the details.
 //
+// With 5Ah in byte 14 of the flash header the chip becomes a RAM tester
+// 160 ms after reset, until the next reset: nothing else runs, ui_in is a
+// byte, uio_in[1], [2] and [4] are strobes that say what to do with it and
+// uo_out is the RAM's output (tv_ramtest.v has the details).
+//
 // The clock is 16.384 MHz (1024 clocks per 16 kHz sample).  It must not be
 // below 16.0 MHz: the microphone's SCK, clk/16, has to stay at or above 1 MHz.
 //
@@ -54,6 +59,7 @@
 //   tv_flash      the flash as a stream of bytes
 //   tv_ram        1 KB shared by the front end and the engine
 //   tv_bist       the test of that RAM, run after every reset
+//   tv_ramtest    the RAM on the pins, when the flash asks for that
 //   tv_game       the memory game played by voice (ui_in[4])
 //   tv_debug      band levels and scores as a serial stream (ui_in[5])
 //   tv_display    the word or the scores on an I2C display
@@ -83,9 +89,18 @@ module tt_um_pettit_tiny_voice (
 
   wire        rst_s = rst_sync[1] & rst_n;
 
-  // The RAM test runs first; everything else is held in reset until it is over
+  // The RAM test mode, once the flash header has asked for it, until reset
+  wire        rt_ask;
+  reg         rt;
+
+  always @(posedge clk)
+    if (!rst_s) rt <= 1'b0;
+    else if (rt_ask) rt <= 1'b1;
+
+  // The RAM's own test runs first; everything else is held in reset until
+  // it is over, and again in the RAM test mode
   wire        bist_done;
-  wire        rst_c = rst_s & bist_done;
+  wire        rst_c = rst_s & bist_done & ~rt;
 
   // ---------------------------------------------------------------------
   // Between the blocks
@@ -172,6 +187,12 @@ module tt_um_pettit_tiny_voice (
   wire [9:0]  bist_first;
   wire [7:0]  bist_mask;
 
+  // The RAM test mode's use of the RAM
+  wire        t_en;
+  wire        t_we;
+  wire [9:0]  t_addr;
+  wire [7:0]  t_wdata;
+
   // The mode pins
   wire        game_mode  = ui_in[4];
   wire        debug_mode = ui_in[5];
@@ -234,6 +255,7 @@ module tt_um_pettit_tiny_voice (
       .lvl_b     (lvl_b),
       .pal       (pal),
       .agc       (agc),
+      .ramtest   (rt_ask),
       .lbl_start (lbl_start),
       .lbl_valid (lbl_valid),
       .lbl_data  (lbl_data),
@@ -275,15 +297,27 @@ module tt_um_pettit_tiny_voice (
       .mask   (bist_mask)
   );
 
-  // Until its test is over the RAM is the test's.  Then the engine has it
-  // whenever it asks; the front end waits for the engine, and the debug
-  // stream (which only reads) for both.
+  tv_ramtest ramtest (
+      .clk    (clk),
+      .en     (rt),
+      .ui_in  (ui_in),
+      .op_in  ({uio_in[4], uio_in[2], uio_in[1]}),
+      .r_en   (t_en),
+      .r_we   (t_we),
+      .r_addr (t_addr),
+      .r_wdata(t_wdata)
+  );
+
+  // Until its test is over the RAM is the test's, and in the RAM test mode
+  // the pins'.  Otherwise the engine has it whenever it asks; the front
+  // end waits for the engine, and the debug stream (which only reads) for
+  // both.
   tv_ram ram (
       .clk  (clk),
-      .en   (!bist_done ? b_en    : e_req | m_req | d_req),
-      .addr (!bist_done ? b_addr  : e_req ? e_addr  : m_req ? m_addr  : d_addr),
-      .we   (!bist_done ? b_we    : e_req ? e_we    : m_req ? m_we    : 1'b0),
-      .wdata(!bist_done ? b_wdata : e_req ? e_wdata : m_wdata),
+      .en   (!bist_done ? b_en    : rt ? t_en    : e_req | m_req | d_req),
+      .addr (!bist_done ? b_addr  : rt ? t_addr  : e_req ? e_addr  : m_req ? m_addr  : d_addr),
+      .we   (!bist_done ? b_we    : rt ? t_we    : e_req ? e_we    : m_req ? m_we    : 1'b0),
+      .wdata(!bist_done ? b_wdata : rt ? t_wdata : e_req ? e_wdata : m_wdata),
       .rdata(r_rdata)
   );
 
@@ -388,9 +422,11 @@ module tt_um_pettit_tiny_voice (
   wire [1:0]  i2c_out = cfg_display ? 2'b00                : 2'b11;
   wire [1:0]  i2c_oe  = cfg_display ? {~i2c_sda, ~i2c_scl} : 2'b11;
 
-  assign uo_out  = {out7, view[4:2], out3, out2, mic_ws, mic_sck};
-  assign uio_out = {i2c_out, dout[3], dout[2], sck,  dout[1], dout[0], cs_n};
-  assign uio_oe  = {i2c_oe,  doe[3],  doe[2],  1'b1, doe[1],  doe[0],  1'b1};
+  // In the RAM test mode: the RAM's output; the three chip selects high,
+  // the other bidirectional pins inputs
+  assign uo_out  = rt ? r_rdata     : {out7, view[4:2], out3, out2, mic_ws, mic_sck};
+  assign uio_out = rt ? 8'b11000001 : {i2c_out, dout[3], dout[2], sck,  dout[1], dout[0], cs_n};
+  assign uio_oe  = rt ? 8'b11000001 : {i2c_oe,  doe[3],  doe[2],  1'b1, doe[1],  doe[0],  1'b1};
 
   wire _unused = &{ena, uio_in[7:6], uio_in[3], uio_in[0], f_addr[23:16], 1'b0};
 

@@ -32,7 +32,12 @@ module tb;
   reg sd = 1'b0;
   reg [3:0] fq = 4'h0;
   reg f_drive = 1'b0;
-  wire [7:0] uio_in = {2'b00, fq[3], fq[2], 1'b0, fq[1], fq[0], 1'b0};
+  // (in the RAM test mode the testbench has ui_in and the three strobes)
+  reg rt_on = 1'b0;
+  reg [7:0] rt_ui = 8'h00;
+  reg [2:0] rt_op = 3'd0;             // {uio_in[4], uio_in[2], uio_in[1]}: address high, address low, write
+  wire [7:0] uio_in = rt_on ? {2'b00, 1'b0, rt_op[2], 1'b0, rt_op[1], rt_op[0], 1'b0}
+                            : {2'b00, fq[3], fq[2], 1'b0, fq[1], fq[0], 1'b0};
 `ifdef GL_TEST
   wire VPWR = 1'b1, VGND = 1'b0;
 `endif
@@ -41,7 +46,7 @@ module tb;
 `ifdef GL_TEST
       .VPWR(VPWR), .VGND(VGND),
 `endif
-      .ui_in({bank[1:0], debug[0], game[0], gain[1:0], 1'b0, sd}), .uo_out(uo), .uio_in(uio_in), .uio_out(uio_out), .uio_oe(uio_oe),
+      .ui_in(rt_on ? rt_ui : {bank[1:0], debug[0], game[0], gain[1:0], 1'b0, sd}), .uo_out(uo), .uio_in(uio_in), .uio_out(uio_out), .uio_oe(uio_oe),
       .ena(1'b1), .clk(clk), .rst_n(rst_n)
   );
 
@@ -117,6 +122,52 @@ module tb;
     if (rst_n && uo_p !== uo_d) begin
       $fdisplay(fp, "P %0d %b", cyc, uo_p);
       uo_d = uo_p;
+    end
+  end
+
+  // ---- the RAM test mode (+ramtest=1, with 5Ah in byte 14 of the flash
+  // header): once the chip is in it (its flash clock pin is no longer
+  // driven), write every byte through the pins, one operation per clock,
+  // read every byte back, then do some of it again slowly, as a person
+  // with switches would ----
+  integer rtest = 0, ra, rerr = 0, frt;
+  function [7:0] rt_pat(input integer a); rt_pat = (a * 7 + 13) ^ (a >> 3); endfunction
+  task rt_do(input [2:0] op, input [7:0] b, input integer hold);
+    begin rt_op = op; rt_ui = b; repeat (hold) @(negedge clk); end
+  endtask
+  initial begin
+    if ($value$plusargs("ramtest=%d", rtest)) ;
+    if (rtest) begin
+      @(posedge rst_n);
+      wait (uio_oe[3] === 1'b0);
+      repeat (10) @(negedge clk);
+      rt_on = 1'b1;
+      if (uio_oe !== 8'b11000001 || (uio_out & 8'b11000001) !== 8'b11000001) rerr = rerr + 1000000;   // the chip selects must be high
+      for (ra = 0; ra < 1024; ra = ra + 1) begin
+        rt_do(3'b010, ra[7:0], 1); rt_do(3'b100, {6'd0, ra[9:8]}, 1); rt_do(3'b001, rt_pat(ra), 1);
+      end
+      for (ra = 0; ra < 1024; ra = ra + 1) begin
+        rt_do(3'b010, ra[7:0], 1); rt_do(3'b100, {6'd0, ra[9:8]}, 1); rt_do(3'b000, 8'hxx, 4);
+        if (uo !== rt_pat(ra)) rerr = rerr + 1;
+      end
+      // slowly: every pin held for several clocks, the byte changed only between operations
+      for (ra = 1000; ra < 1024; ra = ra + 1) begin
+        rt_do(3'b000, ra[7:0], 3); rt_do(3'b010, ra[7:0], 5); rt_do(3'b000, {6'd0, ra[9:8]}, 3); rt_do(3'b100, {6'd0, ra[9:8]}, 5);
+        rt_do(3'b000, ~rt_pat(ra), 3); rt_do(3'b001, ~rt_pat(ra), 5); rt_do(3'b000, 8'h00, 6);
+        if (uo !== ~rt_pat(ra)) rerr = rerr + 1;
+      end
+      rt_do(3'b010, 8'd5, 1); rt_do(3'b100, 8'd0, 1); rt_do(3'b000, 8'h00, 5);
+      if (uo !== rt_pat(5)) rerr = rerr + 1;          // the slow writes touched nothing else
+      // strobes changed one at a time, through every in-between state, as switches are:
+      // more than one high is a read, so nothing must change
+      rt_do(3'b010, 8'd9, 2); rt_do(3'b100, 8'd0, 2); rt_do(3'b000, 8'hEE, 2);
+      rt_do(3'b011, 8'hEE, 3); rt_do(3'b111, 8'hEE, 3); rt_do(3'b110, 8'hEE, 3); rt_do(3'b101, 8'hEE, 3); rt_do(3'b000, 8'hEE, 6);
+      if (uo !== rt_pat(9)) rerr = rerr + 1;
+      frt = $fopen("ramtest.txt", "w");
+      $fdisplay(frt, "RAM test mode: 1024 bytes written and read back through the pins, %0d wrong", rerr);
+      $fclose(frt);
+      $display("RAM test mode: 1024 bytes written and read back through the pins, %0d wrong", rerr);
+      $finish;
     end
   end
 

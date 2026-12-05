@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""fpga_test.py [WEIGHTS.npz] [--port=/dev/cu.usbmodem...] [--gap=1.2] [--seed=5] [--gain=0] [--bank=0] [--thr=N] [--debug] [--cfg=N] [--bright=32] [--balance=R,G,B] [--agc[=RELEASE]] [--perword] [--noflash]
+"""fpga_test.py [WEIGHTS.npz] [--port=/dev/cu.usbmodem...] [--gap=1.2] [--seed=5] [--gain=0] [--bank=0] [--thr=N] [--debug] [--cfg=N] [--bright=32] [--balance=R,G,B] [--agc[=RELEASE]] [--perword] [--fast] [--noflash]
 
 Tiny Voice on the Tiny Tapeout FPGA breakout, with no microphone: the board's
 RP2350 programs the QSPI PMOD's flash with the weights and then plays test-set
@@ -18,7 +18,7 @@ WS2812 pixels (recorded and compared too; --bright and --balance, three
 percentages, set their levels), 4 the debug stream on uo_out[3].
 --agc turns the automatic gain on (RELEASE: blocks of 2 ms of quiet before a
 step up: 1000, 500, 2000 or 250); --perword gives the words the thresholds
-of their own in tv/hw.py.  Needs the bitstream (make -C fpga), mpremote, and the datasets."""
+of their own in tv/hw.py; --fast asks for a decision every 80 ms.  Needs the bitstream (make -C fpga), mpremote, and the datasets."""
 import os, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(here, ".."))
@@ -36,13 +36,14 @@ thr = int(opt["thr"]) if "thr" in opt else None
 cfg, bright = int(opt.get("cfg", 0)), int(opt.get("bright", 32))
 balance = tuple(int(v) for v in opt.get("balance", "100,100,100").split(","))
 agc = dict(release=int(opt["agc"]) if opt["agc"] != "1" else 1000, gmax=6) if "agc" in opt else None
-thresholds = hw.COLOUR_THRESHOLDS if "perword" in opt else None
+fast = "fast" in opt
+thresholds = (hw.COLOUR_THRESHOLDS_FAST if fast else hw.COLOUR_THRESHOLDS) if "perword" in opt else None
 build = os.path.join(here, "build")
 os.makedirs(build, exist_ok=True)
 
 # ---- the flash image and the speech ----
 layers = hw.load_layers(weights)
-open(os.path.join(build, "flash.bin"), "wb").write(hw.flash_image(layers, thr, config=cfg, brightness=bright, balance=balance, thresholds=thresholds, agc=agc))
+open(os.path.join(build, "flash.bin"), "wb").write(hw.flash_image(layers, thr, config=cfg, brightness=bright, balance=balance, thresholds=thresholds, agc=agc, fast=fast))
 d = np.load(os.path.join(data.CACHE, "audio_test.npz"))
 rng = np.random.default_rng(seed)
 order = rng.permutation(np.arange(2, 9))
@@ -73,7 +74,7 @@ if agc:
     xc = np.concatenate([xc[:s0], xa])
     print("automatic gain: it went through", sorted(set(int(v) for v in gains[0])), "(powers of two)")
 feats = frontend.features(xc[None, :])[0]
-ref = hw.Stream(layers, thr, thresholds=thresholds)
+ref = hw.Stream(layers, thr, thresholds=thresholds, fast=fast)
 expect = []
 uart = [0xF2, 0, 0, 0, 0, 0, 0]      # the debug stream: the RAM test's result (nothing wrong), then a
                                      # packet per frame, and one per decision

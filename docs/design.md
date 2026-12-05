@@ -307,6 +307,48 @@ So at the same number of false accepts, five points more words are heard; the we
 used with `--perword`, and can be tuned again once there are recordings from the real
 microphone.
 
+### A decision every 80 ms (flash header byte 13, bit 6)
+
+The last convolution layer normally runs for every second column of its input, which gives
+a set of scores, and a decision, every 160 ms. With this bit it runs for every column: the
+same weights then give a decision every 80 ms. The busiest frame comes twice as often but is
+no longer, and the RAM use is the same. On 420 test-set words with other words among them,
+with thresholds per word chosen for each rate (`tools/rate_test.py`, `tools/rate_perword.py`):
+
+| False accepts | Every 160 ms | Every 80 ms |
+|---|---|---|
+| 22 | 74% | 77% |
+| about 30 | 78% | 80% |
+| 43 | 81% | 85% |
+
+The thresholds for this rate are larger (`COLOUR_THRESHOLDS_FAST` in `tv/hw.py`): the
+running score takes in twice as many columns per second.
+
+### The RAM on the pins (`tv_ramtest.v`, flash header byte 14 = 5Ah)
+
+The chip tests its RAM by itself after every reset, and says only whether, where first and
+in which bits it failed. For anything more, a flash image with 5Ah in header byte 14 turns
+the chip into a RAM tester: 160 ms after reset everything else stops, until the next reset,
+and the pins are:
+
+| Pin | Meaning |
+|---|---|
+| `ui_in[7:0]` | a byte |
+| `uio[1]` high | write the byte at the address |
+| `uio[2]` high | the byte is the address's low 8 bits |
+| `uio[4]` high | the byte's low 2 bits are the address's high 2 bits |
+| `uo_out[7:0]` | what the RAM returned for the last read |
+
+One strobe at a time; with none high, or more than one, the RAM is read at the address
+every clock. So the pins can be changed one at a time, by hand or by a slow script, in any
+order. `uio[0]`, `uio[6]` and `uio[7]` stay high, so a flash and RAM chips on the PMOD stay
+deselected. Do not drive `uio[1]`, `uio[2]` or `uio[4]` before the mode is entered: until
+then they are the flash's data pins.
+
+Keeping this image in a bank of its own (`ui_in[7:6]` chooses the bank while the header is
+read) leaves the ordinary image untouched: `host/ram_test.py` puts it in bank 3 and runs
+a write and read-back of all 1024 bytes through the pins.
+
 ### The debug stream (`tv_debug.v`, `ui_in[5]` high)
 
 `uo_out[7]` becomes a serial output, 8 data bits, no parity, 115200 baud (one bit is 142
@@ -357,8 +399,9 @@ The network's 880 bytes and the filter state's 144 fill the RAM exactly.
 | 4 | configuration: `A0h` plus bit 0 an I2C display on `uio[7:6]`, bit 1 WS2812 pixels on `uo_out[2]`, bit 2 the debug stream on `uo_out[3]`, bit 3 the game's tone for a color said right; any value without `Ah` in its high half means none of them |
 | 5 .. 7 | how bright the pixels' red, green and blue are (0 to 255 each) |
 | 8 .. 12 | the color of each of the five pixels: bits 1..0 red, 3..2 green, 5..4 blue, each 0 off, 1 a quarter, 2 half, 3 all of that color's level |
-| 13 | the automatic gain: bit 0 on (the gain pins are then ignored), bits 3..1 the most gain it may use as a power of two (6 is x64), bits 5..4 how long the quiet must last before a step up (0: 2 s, 1: 1 s, 2: 4 s, 3: 0.5 s); needs `Ah` in byte 4's high half |
-| 14 .. 15 | zero |
+| 13 | the automatic gain: bit 0 on (the gain pins are then ignored), bits 3..1 the most gain it may use as a power of two (6 is x64), bits 5..4 how long the quiet must last before a step up (0: 2 s, 1: 1 s, 2: 4 s, 3: 0.5 s); bit 6: a decision every 80 ms; needs `Ah` in byte 4's high half |
+| 14 | 5Ah: the chip is a RAM tester from 160 ms after reset until the next reset |
+| 15 | zero |
 | 16 .. 31 | per class, what accepting it does to the LEDs: bits 4..0 a mask, bits 6..5 the operation (0 turn those on, 1 turn those off, 2 show exactly those, 3 toggle those) |
 | 32 .. 3231 | layer 1 |
 | 3232 .. 15647 | layer 2 |
@@ -372,7 +415,7 @@ The network's 880 bytes and the filter state's 144 fill the RAM exactly.
 Within a layer, for each output: the bias (2 bytes, low first), then for each kernel tap,
 oldest column first, the weight of every input channel.
 
-The chip reads bytes 0 to 13 every time the linear layer is about to run, and one of bytes 16
+The chip reads bytes 0 to 14 every time the linear layer is about to run, and one of bytes 16
 to 31 and that class's label when a word is accepted. Nothing in the logic knows which words the weights stand for,
 so a different word set, threshold or LED behaviour is a different flash image. What is fixed
 in the silicon is the shape of the network and the front end.
@@ -488,7 +531,9 @@ The three additions were checked on the FPGA as well:
 | Game | `host/game_test.py` plays it: watches the LEDs and the tone, answers with test-set words | rounds answered, a wrong color gives the buzz and the right score, "on" restarts, "off" stops; sequences differ from game to game |
 
 `make -C test game` runs the game alone against a player in the testbench (96,302 checks),
-and `make -C test display` the display against a model of the HT16K33 (54,200 checks).
+`make -C test display` the display against a model of the HT16K33, `make -C test bist` the
+RAM's self-test against a RAM with injected faults, and `make -C test ramtest` the RAM test
+mode on the whole design, writing and reading all 1024 bytes through the pins.
 
 **At gate level** (`make -C test gl`): the hardened netlist with the SRAM macro's own model,
 against the RTL, comparing every write to the RAM and every change of the outputs.

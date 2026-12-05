@@ -331,6 +331,48 @@ So at the same number of false accepts, five points more words are heard; the we
 used with `--perword`, and can be tuned again once there are recordings from the real
 microphone.
 
+### A decision every 80 ms (flash header byte 13, bit 6)
+
+The last convolution layer normally runs for every second column of its input, which gives
+a set of scores, and a decision, every 160 ms. With this bit it runs for every column: the
+same weights then give a decision every 80 ms. The busiest frame comes twice as often but is
+no longer, and the RAM use is the same. On 420 test-set words with other words among them,
+with thresholds per word chosen for each rate (`tools/rate_test.py`, `tools/rate_perword.py`):
+
+| False accepts | Every 160 ms | Every 80 ms |
+|---|---|---|
+| 22 | 74% | 77% |
+| about 30 | 78% | 80% |
+| 43 | 81% | 85% |
+
+The thresholds for this rate are larger (`COLOUR_THRESHOLDS_FAST` in `tv/hw.py`): the
+running score takes in twice as many columns per second.
+
+### The RAM on the pins (flash header byte 14 = 5Ah)
+
+The chip tests its RAM by itself after every reset, and says only whether, where first and
+in which bits it failed. For anything more, a flash image with 5Ah in header byte 14 turns
+the chip into a RAM tester: 160 ms after reset everything else stops, until the next reset,
+and the pins are:
+
+| Pin | Meaning |
+|---|---|
+| `ui_in[7:0]` | a byte |
+| `uio[1]` high | write the byte at the address |
+| `uio[2]` high | the byte is the address's low 8 bits |
+| `uio[4]` high | the byte's low 2 bits are the address's high 2 bits |
+| `uo_out[7:0]` | what the RAM returned for the last read |
+
+One strobe at a time; with none high, or more than one, the RAM is read at the address
+every clock. So the pins can be changed one at a time, by hand or by a slow script, in any
+order. `uio[0]`, `uio[6]` and `uio[7]` stay high, so a flash and RAM chips on the PMOD stay
+deselected. Do not drive `uio[1]`, `uio[2]` or `uio[4]` before the mode is entered: until
+then they are the flash's data pins.
+
+Keeping this image in a bank of its own (`ui_in[7:6]` chooses the bank while the header is
+read) leaves the ordinary image untouched: `host/ram_test.py` puts it in bank 3 and runs
+a write and read-back of all 1024 bytes through the pins.
+
 ### The debug stream (`ui_in[5]` high)
 
 `uo_out[7]` becomes a serial output, 8 data bits, no parity, 115200 baud (one bit is 142

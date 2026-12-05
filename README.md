@@ -111,8 +111,9 @@ then the weights (`python -m tv.hw runs/<name>/weights.npz` writes `test/flash.b
 | 4 | configuration: `A0h` plus bit 0 an I2C display on `uio[7:6]`, bit 1 WS2812 pixels on `uo_out[2]`, bit 2 the debug stream on `uo_out[3]`, bit 3 the game's tone for a color said right; any value without `Ah` in its high half means none of them |
 | 5..7 | how bright the pixels' red, green and blue are (0 to 255 each) |
 | 8..12 | the color of each of the five pixels: bits 1..0 red, 3..2 green, 5..4 blue, each 0 off, 1 a quarter, 2 half, 3 all of that color's level |
-| 13 | the automatic gain: bit 0 on (the gain pins are then ignored), bits 3..1 the most gain it may use as a power of two (6 is x64), bits 5..4 how long the quiet must last before a step up (0: 2 s, 1: 1 s, 2: 4 s, 3: 0.5 s); needs `Ah` in byte 4's high half |
-| 14..15 | zero |
+| 13 | the automatic gain: bit 0 on (the gain pins are then ignored), bits 3..1 the most gain it may use as a power of two (6 is x64), bits 5..4 how long the quiet must last before a step up (0: 2 s, 1: 1 s, 2: 4 s, 3: 0.5 s); bit 6: a decision every 80 ms; needs `Ah` in byte 4's high half |
+| 14 | 5Ah: the chip is a RAM tester from 160 ms after reset until the next reset (`src/tv_ramtest.v`) |
+| 15 | zero |
 | FEC0h..FEFFh | per class 4 bytes: a threshold of that word's own, 3 bytes low first; with FFh as the third byte the word has none and the header's threshold is used |
 | FF00h..FFFFh | per class 16 bytes: the word as eight 14-segment characters for the display, two bytes each, low first (bit 15 set: blank) |
 | 16..31 | per class, what accepting it does to the LEDs: bits 4..0 a mask, bits 6..5 what to do with it (0 turn those on, 1 turn those off, 2 show exactly those, 3 toggle those) |

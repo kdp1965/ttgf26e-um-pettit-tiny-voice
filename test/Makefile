@@ -4,7 +4,7 @@
 #   python check.py ../runs/<name>/weights.npz [frames]
 #                 a new case from the training data, checked against tv/hw.py;
 #                 SAVE_CI=1 stores it in ci/
-SRC = ../src/tt_um_pettit_tiny_voice.v ../src/tv_frontend.v ../src/tv_flash.v ../src/tv_engine.v ../src/tv_ram.v ../src/tv_game.v ../src/tv_debug.v ../src/tv_display.v ../src/tv_pixels.v ../src/tv_bist.v
+SRC = ../src/tt_um_pettit_tiny_voice.v ../src/tv_frontend.v ../src/tv_flash.v ../src/tv_engine.v ../src/tv_ram.v ../src/tv_game.v ../src/tv_debug.v ../src/tv_display.v ../src/tv_pixels.v ../src/tv_bist.v ../src/tv_ramtest.v
 all:
 	cp ci/samples.hex ci/flash.hex .
 	iverilog -g2012 -o sim.vvp -I ../src -DTV_BEHAVIORAL_RAM -Ptb.NS=`cat ci/ns.txt` $(SRC) tb.v
@@ -57,3 +57,20 @@ bist:
 	iverilog -g2012 -o bist.vvp ../src/tv_bist.v tb_bist.v
 	vvp -n bist.vvp | tail -5
 .PHONY: bist
+
+# The RAM test mode: the stored flash image with 5Ah in header byte 14; the
+# testbench writes and reads the whole RAM through the pins.  (GATES=yes:
+# the hardened netlist, as for `make gl`.)
+ramtest:
+	cp ci/samples.hex .
+	sed '15s/.*/5a/' ci/flash.hex > flash.hex
+ifeq ($(GATES),yes)
+	mkdir -p rt_net
+	python3 ../tools/ideal_clock_netlist.py $(NETLIST) rt_net/netlist.v
+	python3 ../tools/gl_cells.py $(SC)/gf180mcu_fd_sc_mcu7t5v0.v rt_net/cells.v
+	iverilog -g2012 -o rt.vvp -DGL_TEST -DFUNCTIONAL -DUSE_POWER_PINS -DUNIT_DELAY=\#1 -Ptb.NS=$(NS) gl_timescale.v $(SC)/primitives.v rt_net/cells.v gl_timescale.v rt_net/netlist.v $(RAMV) tb.v
+else
+	iverilog -g2012 -o rt.vvp -I ../src -DTV_BEHAVIORAL_RAM -Ptb.NS=$(NS) $(SRC) tb.v
+endif
+	vvp -n rt.vvp `cat ci/plus.txt` +ramtest=1 | grep "RAM test mode"
+.PHONY: ramtest

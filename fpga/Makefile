@@ -4,7 +4,7 @@
 # tt_fpga_top.v (with the project's name filled in) and the pin file are tt-support-tools' own.  The 1 KB RAM is a
 # block RAM here (TV_BEHAVIORAL_RAM) in place of the two SRAM macros.
 NAME = tt_um_pettit_tiny_voice
-SRC = ../src/$(NAME).v ../src/tv_frontend.v ../src/tv_flash.v ../src/tv_engine.v ../src/tv_ram.v ../src/tv_game.v ../src/tv_debug.v ../src/tv_display.v ../src/tv_pixels.v ../src/tv_bist.v
+SRC = ../src/$(NAME).v ../src/tv_frontend.v ../src/tv_flash.v ../src/tv_engine.v ../src/tv_ram.v ../src/tv_game.v ../src/tv_debug.v ../src/tv_display.v ../src/tv_pixels.v ../src/tv_bist.v ../src/tv_ramtest.v
 FREQ ?= 16.384
 PORT ?= auto
 B = build

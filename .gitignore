@@ -28,3 +28,6 @@ test/disp.txt
 test/pix.txt
 test/display.vvp
 test/bist.vvp
+test/rt.vvp
+test/rt_net/
+test/ramtest.txt

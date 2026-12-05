@@ -72,6 +72,8 @@ module tv_engine (
     output reg  [7:0]  lvl_g,         // (header bytes 5, 6, 7)
     output reg  [7:0]  lvl_b,
     output wire [5:0]  agc,           // the front end's automatic gain (header byte 13)
+    output reg         ramtest,       // one clock: the header asks for the RAM test mode
+                                      // (byte 14 is 5Ah)
     output reg  [29:0] pal,           // the color of each of the five pixels, six bits each:
                                       // [1:0] red, [3:2] green, [5:4] blue, as 0 off,
                                       // 1 a quarter, 2 half, 3 all of that color's level
@@ -156,6 +158,7 @@ module tv_engine (
   reg        [15:0] tw;               // a word's own threshold, until its last byte arrives
   reg               cfg_ok;           // the header's configuration byte had Ah in its high half
   reg        [5:0]  agc_r;            // header byte 13
+  reg               fast;             // header byte 13, bit 6: decide twice as often
   reg        [3:0]  hb;               // which header byte is next
   reg        [3:0]  lc;               // which label byte is next
 
@@ -263,6 +266,7 @@ module tv_engine (
     decided   <= 1'b0;
     lbl_start <= 1'b0;
     lbl_valid <= 1'b0;
+    ramtest   <= 1'b0;
 
     // The pair registered in the last clock is added now
     if (mac) acc <= acc + {{7{prod[16]}}, prod};
@@ -279,6 +283,7 @@ module tv_engine (
       cfg   <= 4'd0;
       cfg_ok <= 1'b0;
       agc_r  <= 6'd0;
+      fast   <= 1'b0;
       for (i = 0; i < 8; i = i + 1) wp[i] <= 2'd0;
       for (i = 0; i < 16; i = i + 1) score[i] <= 24'sd0;
     end else begin
@@ -292,17 +297,20 @@ module tv_engine (
         end
 
         // A layer with stride 2 runs for every second input column; when it
-        // does not run, nothing after it does either
+        // does not run, nothing after it does either.  With `fast` the last
+        // convolution layer runs for every one of its input columns, stride
+        // 2 or not: the same weights then give scores, and a decision, twice
+        // as often.
         S_CHECK: begin
-          if (tv_s2(L)) begin
+          if (tv_s2(L) && !(fast && L == TV_NL - 2)) begin
             par[L] <= ~par[L];
             st     <= par[L] ? S_START : S_IDLE;
           end else st <= last_layer ? S_HDR : S_START;
         end
 
         // Before the last layer: the threshold, the number of classes, the
-        // configuration, the pixels' levels and colors and the automatic
-        // gain (header bytes 0 to 13)
+        // configuration, the pixels' levels and colors, the automatic gain
+        // and the RAM test mode (header bytes 0 to 14)
         S_HDR: begin
           f_start <= 1'b1;
           f_addr  <= 24'd0;
@@ -332,10 +340,14 @@ module tv_engine (
             4'd10: pal[17:12] <= f_data[5:0];
             4'd11: pal[23:18] <= f_data[5:0];
             4'd12: pal[29:24] <= f_data[5:0];
+            4'd13: begin
+              agc_r <= f_data[5:0];
+              fast  <= f_data[6] & cfg_ok;
+            end
             default: begin
-              agc_r  <= f_data[5:0];
-              f_stop <= 1'b1;
-              st     <= S_START;
+              ramtest <= (f_data == 8'h5A) & cfg_ok;
+              f_stop  <= 1'b1;
+              st      <= S_START;
             end
           endcase
         end

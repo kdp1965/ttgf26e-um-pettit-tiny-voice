@@ -10,7 +10,7 @@ compares every byte of it too.  config (0..7) is the flash header's
 configuration: 1 the I2C display (what it shows is compared), 2 the WS2812
 pixels (compared too), 4 the debug stream on uo_out[3].  extras: 1 the
 automatic gain (0.5 s release, so that it moves in a short run), 2 a
-threshold per word."""
+threshold per word, 4 a decision every 80 ms."""
 import os, subprocess, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import numpy as np
@@ -25,6 +25,7 @@ config = int(sys.argv[6]) if len(sys.argv) > 6 else 0
 extras = int(sys.argv[7]) if len(sys.argv) > 7 else 0
 agc = dict(release=250, gmax=6) if extras & 1 else None
 thresholds = None
+fast = bool(extras & 4)
 actions = None
 labels = None
 bright, balance, palette = 32, (100, 100, 100), None
@@ -44,9 +45,9 @@ if sys.argv[1].startswith("--random"):
 else:
     layers = hw.load_layers(sys.argv[1])
     if extras & 2:
-        thresholds = hw.COLOUR_THRESHOLDS
+        thresholds = hw.COLOUR_THRESHOLDS_FAST if fast else hw.COLOUR_THRESHOLDS
 open(os.path.join(here, "..", "src", "net_params.vh"), "w").write(hw.params_vh(layers))
-open(os.path.join(here, "flash.hex"), "w").write("\n".join("%02x" % v for v in hw.flash_image(layers, actions=actions, labels=labels, config=config, brightness=bright, balance=balance, palette=palette, thresholds=thresholds, agc=agc)) + "\n")
+open(os.path.join(here, "flash.hex"), "w").write("\n".join("%02x" % v for v in hw.flash_image(layers, actions=actions, labels=labels, config=config, brightness=bright, balance=balance, palette=palette, thresholds=thresholds, agc=agc, fast=fast)) + "\n")
 
 # the clip: speech from the test set, several clips one after the other, loud
 d = np.load(os.path.join(here, "..", "data", "cache", "audio_test.npz"))
@@ -81,7 +82,7 @@ open(os.path.join(here, "samples.hex"), "w").write("\n".join("%06x" % (int(v) & 
 
 # the reference: the chip sees one zero sample first
 feats = frontend.features_ref(xc)
-ref = hw.Stream(layers, actions=actions, thresholds=thresholds)
+ref = hw.Stream(layers, actions=actions, thresholds=thresholds, fast=fast)
 exp = []
 uart = [0xF2, 0, 0, 0, 0, 0, 0]      # the debug stream: the RAM test's result (nothing wrong), then a
                                      # packet per frame, and one per decision
@@ -119,7 +120,7 @@ for f, fr in enumerate(feats):
             uart += [item[4], item[3]]
 
 gl = os.environ.get("GATES") == "yes"
-src = ["../src/tt_um_pettit_tiny_voice.v", "../src/tv_frontend.v", "../src/tv_flash.v", "../src/tv_engine.v", "../src/tv_ram.v", "../src/tv_game.v", "../src/tv_debug.v", "../src/tv_display.v", "../src/tv_pixels.v", "../src/tv_bist.v"]
+src = ["../src/tt_um_pettit_tiny_voice.v", "../src/tv_frontend.v", "../src/tv_flash.v", "../src/tv_engine.v", "../src/tv_ram.v", "../src/tv_game.v", "../src/tv_debug.v", "../src/tv_display.v", "../src/tv_pixels.v", "../src/tv_bist.v", "../src/tv_ramtest.v"]
 cmd = ["iverilog", "-g2012", "-o", "sim.vvp", "-I", "../src", "-DTV_BEHAVIORAL_RAM", "-Ptb.NS=%d" % ns] + src + ["tb.v"]
 subprocess.check_call(cmd, cwd=here)
 simout = subprocess.run(["vvp", "-n", "sim.vvp", "+gain=%d" % gain, "+bank=%d" % bank, "+debug=%d" % debug, "+cfg=%d" % config], cwd=here, capture_output=True, text=True).stdout
