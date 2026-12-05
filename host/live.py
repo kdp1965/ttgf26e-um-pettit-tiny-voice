@@ -203,18 +203,20 @@ def main():
     except KeyboardInterrupt:
         stop = True
         print("\nstopping...", flush=True)
-        t_end = time.time() + 3
+        ser.timeout = 0.2
+        ser.write(b"\x00")                # the board may already be waiting for a block
+        t_end = time.time() + 4
         buf = b""
         while time.time() < t_end and b"DONE" not in buf:
-            c = ser.read(1)
-            buf += c
-            if buf.endswith(b"R\n"):
+            buf += ser.read(64)
+            if buf.rstrip().endswith(b"R"):   # the board ends its lines with CR LF
                 ser.write(b"\x00")
+                buf = b""
     finally:
         if stream:
             stream.stop(); stream.close()
         try:
-            t.exit_raw_repl()
+            ser.write(b"\r\x03\x02")       # back to the ordinary prompt, without waiting for an answer
         except Exception:
             pass
         t.close()
