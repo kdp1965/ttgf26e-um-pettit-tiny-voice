@@ -32,7 +32,7 @@
   "PDN_CFG": "dir::pdn_cfg.tcl",
   "//": "Over the macro only Metal4 is free, and it carries the power stripes: keep signals off it there.",
   "//": "Chip art: Calvin in Metal4 (30.0 x 36.5 um, 0.5 um pixels) in the upper left of the block, above the",
-  "//": "SRAM, between two pairs of power stripes.  harden/librelane_plugin_tiny_voice_art.py cuts the ten rows",
+  "//": "SRAM, between the first and second pairs of power stripes from the left.  harden/librelane_plugin_tiny_voice_art.py cuts the ten rows",
   "//": "under him (the keep-out in macros/CALVIN/art.json: no cells, taps, filler or Metal1 rails there) and",
   "//": "merges the art cell into the GDS; the last four obstructions keep the router off the patch on every",
   "//": "layer, so that he lies on bare oxide and can be seen.  make -C harden art rebuilds the cell.",
@@ -46,10 +46,10 @@
   "CHIP_ART_JSON": "dir::../macros/CALVIN/art.json",
   "ROUTING_OBSTRUCTIONS": [
     "Metal4 12 12 313.3 527.81",
-    "Metal1 142.24 659.24 173.04 697.08",
-    "Metal2 142.24 659.24 173.04 697.08",
-    "Metal3 142.24 659.24 173.04 697.08",
-    "Metal4 142.24 659.24 173.04 697.08"
+    "Metal1 25.76 659.24 56.56 697.08",
+    "Metal2 25.76 659.24 56.56 697.08",
+    "Metal3 25.76 659.24 56.56 697.08",
+    "Metal4 25.76 659.24 56.56 697.08"
   ],
 
   "RUN_KLAYOUT_XOR": 0,

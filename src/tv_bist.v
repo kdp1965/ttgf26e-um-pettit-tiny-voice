@@ -84,8 +84,15 @@ module tv_bist (
   wire        last_addr  = down ? (addr == 10'd0) : (addr == 10'd1023);
   wire        next_down  = (step == 3'd2 || step == 3'd3);
 
-  // The RAM: a read in a byte's first clock, the write in its last
-  assign r_en    = !done && (!last_clock || writes);
+  // The RAM: a read in a byte's first clock, the write in its last.
+  //
+  // Nothing is asked of the RAM while the reset is on.  The macro's model
+  // takes the memory as working only once its enable has been seen off and
+  // then on ("CEN is not reset, memory is not operational" otherwise), and
+  // without this the test would hold the enable on from power-up and read
+  // nothing back in its first pass.  (Found in the gate-level simulation,
+  // where the macro's own model replaces the plain memory of the RTL one.)
+  assign r_en    = rst_n && !done && (!last_clock || writes);
   assign r_we    = last_clock && writes;
   assign r_addr  = addr;
   assign r_wdata = wr_inv ? ~d : d;

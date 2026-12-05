@@ -53,7 +53,7 @@ promote:
 # Calvin (art/calvin.png, one pixel per 0.5 um of Metal4) at his place in the
 # upper left of the block, and the keep-out cut under him: macros/CALVIN/.
 # The keep-out is ten rows by 55 sites, on the row and site grid, between
-# the power stripes at x = 140.39 and 174.36.
+# the first and second pairs of power stripes from the left (their edges at x = 23.78 and 57.75).
 art:
-	$(NIX_RUN) "cd .. && python3 tools/chip_art.py --image art/calvin.png --origin 142.64 659.91 --keepout 142.24 658.56 173.04 697.76 --out macros/CALVIN"
+	$(NIX_RUN) "cd .. && python3 tools/chip_art.py --image art/calvin.png --origin 26.16 659.91 --keepout 25.76 658.56 56.56 697.76 --out macros/CALVIN"
 .PHONY: art

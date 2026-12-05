@@ -50,7 +50,7 @@ o.append('<rect width="%d" height="%d" fill="url(#bg)"/><rect width="%d" height=
 # ---- title ----
 o.append('<text x="64" y="86" font-size="19" font-weight="600" letter-spacing="6" fill="#ff8c42">TINY TAPEOUT  ·  GF180MCU  ·  3 x 4 TILES</text>')
 o.append('<text x="60" y="176" font-size="92" font-weight="700" fill="url(#title)" letter-spacing="-1">Tiny Voice</text>')
-o.append('<text x="64" y="222" font-size="25" fill="#b9b4d6">A neural network that hears colors, in 53,000 bytes of weights.</text>')
+o.append('<text x="64" y="222" font-size="25" fill="#b9b4d6">A neural network that “hears” colors, in 53,000 bytes of weights.</text>')
 # a smaller note: the memory game, with its four colors
 for i, col in enumerate(("#ff4d5e", "#4da3ff", "#ffd84d", "#f4f6ff")):
     o.append('<circle cx="%d" cy="251" r="5" fill="%s" opacity="0.9"/>' % (70 + i * 17, col))
@@ -72,7 +72,7 @@ for f in range(n_fr):
 o.append('<g filter="url(#soft)" opacity="0.85">%s</g>' % "".join(glow))
 o.append("<g>%s</g>" % "".join(cells))
 SW = n_fr * CW
-o.append('<text x="%d" y="%d" font-size="14" letter-spacing="3" fill="#7d78a3">WHAT THE CHIP HEARS  ·  16 BANDS  ·  50 FRAMES A SECOND</text>' % (X0, Y0 - 16))
+o.append('<text x="%d" y="%d" font-size="14" letter-spacing="3" fill="#7d78a3">WHAT THE CHIP HEARS  ·  16 BANDS  ·  50 FRAMES PER SECOND</text>' % (X0, Y0 - 16))
 for i, word in enumerate(("“red”", "“blue”", "“on”")):
     o.append('<text x="%.0f" y="%d" font-size="22" font-style="italic" fill="#e9e4ff" text-anchor="middle">%s</text>' % (X0 + SW * (i + 0.5) / 3, Y0 + 16 * CH + 30, word))
 

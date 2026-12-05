@@ -27,7 +27,10 @@ module tb_bist;
   integer fa = 0, fb = 0;             // its address and bit
   reg [9:0] a_eff;
   reg [7:0] d_eff;
-  always @(posedge clk) if (en) begin
+  // (like the macro: it does nothing until its enable has been off once)
+  reg awake = 0;
+  always @(posedge clk) if (!en) awake <= 1;
+  always @(posedge clk) if (en && awake) begin
     a_eff = addr;
     if (fault == 4 && addr == fa) a_eff = fa ^ 10'd64;          // an address that reaches another byte
     if (we) begin
@@ -53,6 +56,7 @@ module tb_bist;
     begin
       for (i = 0; i < 1024; i = i + 1) mem[i] = $random(seed);
       q = $random(seed);
+      awake = 0;
       rst_n = 0; repeat (3) @(negedge clk); rst_n = 1;
       clocks = 0;
       while (!done && clocks < 100000) begin @(negedge clk); clocks = clocks + 1; end

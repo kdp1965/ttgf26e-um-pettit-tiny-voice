@@ -607,9 +607,9 @@ delay cells, which had been landing in setup-critical paths.
 
 ### Chip art
 
-Calvin is on the chip, in Metal4, in the upper left of the block above the SRAM: 60 x 73
-pixels of 0.5 um, 30 x 36.5 um, the widest that fits between two pairs of the power stripes
-that share that layer. Under him the ten rows of cells are cut out of the floorplan (no
+Calvin is on the chip, in Metal4, in the upper left corner of the block above the SRAM, between the first and
+second pairs of power stripes from the left: 60 x 73 pixels of 0.5 um, 30 x 36.5 um, the
+widest that fits between two pairs of the stripes that share that layer. Under him the ten rows of cells are cut out of the floorplan (no
 cells, filler or Metal1 rails), the router is kept off all four layers and dummy fill is
 excluded, so he lies on bare oxide. The picture is only in the GDS, not in the netlist.
 `make -C harden art` rebuilds the cell from `art/calvin.png`; the flow steps are in
