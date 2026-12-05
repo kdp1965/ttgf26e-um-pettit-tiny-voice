@@ -266,13 +266,16 @@ def main():
         if not release(ser):
             print("the board did not answer; the next run will release it", flush=True)
     finally:
-        if stream:
-            stream.stop(); stream.close()
         try:
             ser.write(b"\r\x03\x02")       # back to the ordinary prompt, without waiting for an answer
+            ser.flush()
+            t.close()
         except Exception:
             pass
-        t.close()
+        sys.stdout.flush()
+        # Leave without waiting for the audio library: stopping its stream
+        # from here has hung, with the serial port still held.
+        os._exit(0)
 
 
 if __name__ == "__main__":
