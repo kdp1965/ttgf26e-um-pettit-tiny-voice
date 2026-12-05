@@ -7,8 +7,9 @@ captured at 16 kHz and streamed over the board's USB serial port; the board's
 RP2350 feeds it to the design as an I2S microphone would, and every word the
 design accepts is printed.  Ctrl-C stops.
 
---leds       show the five LEDs on the board's display instead of the class
-             number (the words are then printed from the LED pattern's change)
+--leds       the flash image shows the five LEDs on uo_out[6:2], as images do
+             unless made with the class view (the words are then printed from
+             the LED pattern's change)
 --gain=G     multiply the samples on this computer (the level meter should
              peak around -15 dB)
 --chipgain=N the design's own gain setting, ui_in[3:2]: 0 x1, 1 x4, 2 x16, 3 x64
@@ -65,7 +66,7 @@ def run(mode, chipgain, game, bank):
     tt.shuttle.tt_um_pettit_tiny_voice.enable()
     tt.clock_project_PWM(16384000)
     tt.reset_project(True)
-    Pin(G("ui_in1"), Pin.OUT, value=mode)
+    Pin(G("ui_in1"), Pin.OUT, value=1)               # uo_out[7] enabled
     Pin(G("ui_in2"), Pin.OUT, value=chipgain & 1)
     Pin(G("ui_in3"), Pin.OUT, value=(chipgain >> 1) & 1)
     Pin(G("ui_in4"), Pin.OUT, value=game)

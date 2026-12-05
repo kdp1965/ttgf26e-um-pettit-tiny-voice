@@ -11,7 +11,10 @@ configuration: 1 the I2C display (what it shows is compared), 2 the WS2812
 pixels (compared too), 4 the debug stream on uo_out[3].  extras: 1 the
 automatic gain (0.5 s release, so that it moves in a short run), 2 a
 threshold per word, 4 a decision every 80 ms, 8 seven pixels (painted by
-the words that have a color), 16 a tone per accepted word."""
+the words that have a color), 16 a tone per accepted word, 32 the
+class number on uo_out[6:2], 64 another microphone timing (its word two
+SCK periods later, in the right half, its bits taken at clock 12; the
+testbench's microphone follows, with its data 9 clocks late)."""
 import os, subprocess, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import numpy as np
@@ -51,7 +54,8 @@ else:
     if extras & 2:
         thresholds = hw.COLOUR_THRESHOLDS_FAST if fast else hw.COLOUR_THRESHOLDS
 open(os.path.join(here, "..", "src", "net_params.vh"), "w").write(hw.params_vh(layers))
-open(os.path.join(here, "flash.hex"), "w").write("\n".join("%02x" % v for v in hw.flash_image(layers, actions=actions, labels=labels, config=config, brightness=bright, balance=balance, palette=palette, thresholds=thresholds, agc=agc, fast=fast, seven=seven, colours=colours, beep=bool(extras & 16))) + "\n")
+open(os.path.join(here, "flash.hex"), "w").write("\n".join("%02x" % v for v in hw.flash_image(layers, actions=actions, labels=labels, config=config, brightness=bright, balance=balance, palette=palette, thresholds=thresholds, agc=agc, fast=fast, seven=seven, colours=colours, beep=bool(extras & 16), class_view=bool(extras & 32),
+    mic=dict(phase=12, start=3, right=True) if extras & 64 else None)) + "\n")
 
 # the clip: speech from the test set, several clips one after the other, loud
 d = np.load(os.path.join(here, "..", "data", "cache", "audio_test.npz"))
@@ -127,8 +131,8 @@ gl = os.environ.get("GATES") == "yes"
 src = ["../src/tt_um_pettit_tiny_voice.v", "../src/tv_frontend.v", "../src/tv_flash.v", "../src/tv_engine.v", "../src/tv_ram.v", "../src/tv_game.v", "../src/tv_debug.v", "../src/tv_display.v", "../src/tv_pixels.v", "../src/tv_bist.v", "../src/tv_ramtest.v", "../src/tv_beep.v"]
 cmd = ["iverilog", "-g2012", "-o", "sim.vvp", "-I", "../src", "-DTV_BEHAVIORAL_RAM", "-Ptb.NS=%d" % ns] + src + ["tb.v"]
 subprocess.check_call(cmd, cwd=here)
-simout = subprocess.run(["vvp", "-n", "sim.vvp", "+gain=%d" % gain, "+bank=%d" % bank, "+debug=%d" % debug, "+cfg=%d" % config], cwd=here, capture_output=True, text=True).stdout
-print("".join(l + "\n" for l in simout.split("\n") if "front end" in l), end="")
+simout = subprocess.run(["vvp", "-n", "sim.vvp", "+gain=%d" % gain, "+bank=%d" % bank, "+debug=%d" % debug, "+cfg=%d" % config, "+micdly=%d" % (9 if extras & 64 else 0)], cwd=here, capture_output=True, text=True).stdout
+print("".join(l + "\n" for l in simout.split("\n") if "front end" in l or "microphone timing" in l or "ERROR" in l), end="")
 got = open(os.path.join(here, "trace.txt")).read().split("\n")[:-1]
 kinds = {k: sum(1 for l in exp if l[0] == k) for k in "FLSD"}
 bad = next((i for i, (a, b) in enumerate(zip(got, exp)) if a != b), None)

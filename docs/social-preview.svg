@@ -9,7 +9,7 @@
 <rect width="1280" height="640" fill="url(#bg)"/><rect width="1280" height="640" fill="url(#haze)"/>
 <text x="64" y="86" font-size="19" font-weight="600" letter-spacing="6" fill="#ff8c42">TINY TAPEOUT  ·  GF180MCU  ·  3 x 4 TILES</text>
 <text x="60" y="176" font-size="92" font-weight="700" fill="url(#title)" letter-spacing="-1">Tiny Voice</text>
-<text x="64" y="222" font-size="25" fill="#b9b4d6">A neural network that hears color words, in 53,000 bytes of weights.</text>
+<text x="64" y="222" font-size="25" fill="#b9b4d6">A neural network that hears colors, in 53,000 bytes of weights.</text>
 <circle cx="70" cy="251" r="5" fill="#ff4d5e" opacity="0.9"/>
 <circle cx="87" cy="251" r="5" fill="#4da3ff" opacity="0.9"/>
 <circle cx="104" cy="251" r="5" fill="#ffd84d" opacity="0.9"/>

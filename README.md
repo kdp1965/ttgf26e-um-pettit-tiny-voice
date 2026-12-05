@@ -89,7 +89,7 @@ other: every band level, layer output, score, LED state and accepted class has t
 | Pin | Use |
 |---|---|
 | `ui_in[0]` | microphone data (I2S SD) |
-| `ui_in[1]` | what `uo_out[6:2]` shows: 0 the LEDs, 1 the class of the last word |
+| `ui_in[1]` | enable for `uo_out[7]`: the pin is low unless this is high |
 | `ui_in[3:2]` | microphone gain: 0 x1, 1 x4, 2 x16, 3 x64 |
 | `ui_in[4]` | game mode: a memory game played by voice (say "on", then say the colors back) |
 | `ui_in[5]` | debug stream: band levels and scores on `uo_out[7]`, 115200 baud |
@@ -107,13 +107,13 @@ then the weights (`python -m tv.hw runs/<name>/weights.npz` writes `test/flash.b
 | Bytes | Meaning |
 |---|---|
 | 0..2 | the threshold, low byte first: a word is accepted when its score beats silence (class 0) and unknown (class 1) by more than this |
-| 3 | the number of classes minus one; classes 2 and up are words, 16 classes at most |
+| 3 | low half: the number of classes minus one; classes 2 and up are words, 16 classes at most; high half: the clock of the SCK period at which a microphone bit is taken, as 7 XOR this |
 | 4 | configuration: `A0h` plus bit 0 an I2C display on `uio[7:6]`, bit 1 WS2812 pixels on `uo_out[2]`, bit 2 the debug stream on `uo_out[3]`, bit 3 the game's tone for a color said right; any value without `Ah` in its high half means none of them |
 | 5..7 | how bright the pixels' red, green and blue are (0 to 255 each) |
 | 8..12 | the color of each of the five pixels: bits 1..0 red, 3..2 green, 5..4 blue, each 0 off, 1 a quarter, 2 half, 3 all of that color's level |
 | 13 | the automatic gain: bit 0 on (the gain pins are then ignored), bits 3..1 the most gain it may use as a power of two (6 is x64), bits 5..4 how long the quiet must last before a step up (0: 2 s, 1: 1 s, 2: 4 s, 3: 0.5 s); bit 6: a decision every 80 ms; needs `Ah` in byte 4's high half |
 | 14 | 5Ah: the chip is a RAM tester from 160 ms after reset until the next reset (`src/tv_ramtest.v`) |
-| 15 | bit 0: seven pixels, not five (the game's colors on pixels 0, 2, 4, 6; otherwise the words paint the pixels one after the other); bit 1: outside the game, a 0.2 s tone on `uo_out[7]` for every accepted word, a pitch per class |
+| 15 | bit 0: seven pixels, not five (the game's colors on pixels 0, 2, 4, 6; otherwise the words paint the pixels one after the other); bit 1: outside the game, a 0.2 s tone on `uo_out[7]` for every accepted word, a pitch per class; bit 2: `uo_out[6:2]` shows the class number of the last word, not the LEDs; bits 5..3: the microphone's word starts this many SCK periods after the second (-4 .. 3); bit 6: the microphone's word is in the right half of the WS period |
 | FE80h..FEBFh | per class 4 bytes: the word's color for the pixels, red, green, blue as they are to be sent, and 01h if it has one |
 | FEC0h..FEFFh | per class 4 bytes: a threshold of that word's own, 3 bytes low first; with FFh as the third byte the word has none and the header's threshold is used |
 | FF00h..FFFFh | per class 16 bytes: the word as eight 14-segment characters for the display, two bytes each, low first (bit 15 set: blank) |

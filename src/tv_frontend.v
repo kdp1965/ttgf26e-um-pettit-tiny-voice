@@ -10,6 +10,13 @@
 //      microphone sends its left-channel word, 24 bits, MSB first from the
 //      second SCK period.
 //
+//      No real microphone has been on this interface, so three things about
+//      it can be set from the flash header (`mic`; all zero is the above):
+//      which SCK period the word starts in (up to four earlier or three
+//      later), at which of the 16 clocks of an SCK period a bit is taken
+//      (clock 7, the last before SCK rises, unless set otherwise), and
+//      whether the word is in the left or the right half of the WS period.
+//
 //   2. The gain.  `gain` chooses which 16 of those bits are the sample: the
 //      top 16 (x1), or the 16 that start 2, 4 or 6 bits lower (x4, x16, x64),
 //      limited to the 16-bit range when the bits above them are not just the
@@ -55,6 +62,11 @@ module tv_frontend (
     // The microphone
     input  wire       sd,            // I2S data
     input  wire [1:0] gain,          // 0: x1, 1: x4, 2: x16, 3: x64
+    input  wire [7:0] mic,           // the microphone's timing: [3:0] the clock of the SCK
+                                     // period at which a bit is taken, as 7 XOR this;
+                                     // [6:4] the word starts this many SCK periods after
+                                     // the second (two's complement: -4 .. 3); [7] the word
+                                     // is in the right half of the WS period
     input  wire [5:0] agc,           // automatic gain: [0] on (`gain` is then ignored),
                                      // [3:1] the most gain it may use, as a power of two
                                      // (6: x64), [5:4] how long the quiet must last for a
@@ -96,12 +108,24 @@ module tv_frontend (
   // The microphone's word
   // ---------------------------------------------------------------------
 
-  // The word's 22 most significant bits, taken just before SCK rises in
-  // SCK periods 1 to 22.  (The last two of the 24 are never needed.)
+  // The microphone's timing, as it was at the start of the frame (it
+  // changes only between frames)
+  reg         [3:0]  m_ph;             // 7 XOR the clock at which a bit is taken
+  reg         [2:0]  m_off;            // SCK periods after the second that the word starts in
+  reg                m_right;          // the word is in the right half
+
+  // The SCK period the word's first bit is in, and how many periods on
+  // from there the one in hand is
+  wire        [5:0]  first = 6'd1 + {{3{m_off[2]}}, m_off} + {m_right, 5'd0};
+  wire        [5:0]  rel   = slot - first;
+
+  // The word's 22 most significant bits, taken (unless set otherwise) just
+  // before SCK rises in SCK periods 1 to 22.  (The last two of the 24 are
+  // never needed.)
   reg         [21:0] sr;
 
   always @(posedge clk)
-    if (ph[3:0] == 4'd7 && slot >= 6'd1 && slot <= 6'd22) sr <= {sr[20:0], sd};
+    if (ph[3:0] == (4'd7 ^ m_ph) && rel <= 6'd21) sr <= {sr[20:0], sd};
 
   // The automatic gain's settings, as they were at the start of the frame
   // (they change only between frames), and its state
@@ -293,7 +317,17 @@ module tv_frontend (
       par  <= 1'b0;
       st   <= F_IDLE;
       a_on <= 1'b0;
+      m_ph    <= 4'd0;
+      m_off   <= 3'd0;
+      m_right <= 1'b0;
     end else begin
+
+      // The microphone's timing is taken between frames
+      if (frame_tick) begin
+        m_ph    <= mic[3:0];
+        m_off   <= mic[6:4];
+        m_right <= mic[7];
+      end
 
       // The automatic gain's settings are taken between frames.  While it
       // is off its state rests at the start: x8, nothing counted.
@@ -316,10 +350,11 @@ module tv_frontend (
 
       case (st)
 
-        // The word is complete after its 22nd bit.  The pass may run on
+        // The word is complete after its 22nd bit: the pass starts two SCK
+        // periods later (SCK period 24, unless the word is elsewhere).  The pass may run on
         // into the next sample period, as long as it ends before this
         // point comes round again (the testbench checks that it does).
-        F_IDLE: if (ph == {6'd24, 4'd0}) begin
+        F_IDLE: if (rel == 6'd23 && ph[3:0] == 4'd0) begin
           x    <= xs;
           band <= 4'd0;
           idx  <= 4'd0;

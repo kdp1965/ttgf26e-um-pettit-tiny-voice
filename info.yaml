@@ -23,7 +23,7 @@ project:
     - "tv_beep.v"
 pinout:
   ui[0]: "MIC_SD"
-  ui[1]: "OUT_MODE (0 LEDs, 1 class number)"
+  ui[1]: "OUT7_ENABLE (uo[7] is low unless this is high)"
   ui[2]: "MIC_GAIN0 (gain x1, x4, x16, x64)"
   ui[3]: "MIC_GAIN1"
   ui[4]: "GAME_MODE"

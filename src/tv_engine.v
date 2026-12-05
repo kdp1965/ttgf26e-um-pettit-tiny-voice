@@ -73,8 +73,12 @@ module tv_engine (
     output reg  [7:0]  lvl_g,         // (header bytes 5, 6, 7)
     output reg  [7:0]  lvl_b,
     output wire [5:0]  agc,           // the front end's automatic gain (header byte 13)
+    output wire [7:0]  mic,           // the microphone's timing (header byte 3's high half,
+                                      // and bits 6..3 of byte 15): see tv_frontend.v
     output reg         seven,         // seven pixels, not five (header byte 15, bit 0)
     output reg         beep,          // a tone for every accepted word (header byte 15, bit 1)
+    output reg         cview,         // uo_out[6:2] shows the class of the last word, not the
+                                      // LEDs (header byte 15, bit 2)
     output reg         paint,         // one clock: the accepted word has a color for the pixels ...
     output reg  [23:0] paint_rgb,     // ... which is this: {red, green, blue}
     output reg         ramtest,       // one clock: the header asks for the RAM test mode
@@ -166,6 +170,7 @@ module tv_engine (
   reg               cfg_ok;           // the header's configuration byte had Ah in its high half
   reg        [5:0]  agc_r;            // header byte 13
   reg               fast;             // header byte 13, bit 6: decide twice as often
+  reg        [7:0]  mic_r;            // the microphone's timing, as read
   reg        [3:0]  hb;               // which header byte is next
   reg        [3:0]  lc;               // which label byte is next
 
@@ -250,6 +255,7 @@ module tv_engine (
 
   // The automatic gain counts only in an image that has a configuration
   assign agc = cfg_ok ? agc_r : 6'd0;
+  assign mic = cfg_ok ? mic_r : 8'd0;
 
   // Between decisions the ring is at rest: class c's score is score[c]
   assign dbg_score = score[dbg_sel];
@@ -294,6 +300,8 @@ module tv_engine (
       fast   <= 1'b0;
       seven  <= 1'b0;
       beep   <= 1'b0;
+      cview  <= 1'b0;
+      mic_r  <= 8'd0;
       for (i = 0; i < 8; i = i + 1) wp[i] <= 2'd0;
       for (i = 0; i < 16; i = i + 1) score[i] <= 24'sd0;
     end else begin
@@ -337,7 +345,10 @@ module tv_engine (
             4'd0:  thr[7:0]   <= f_data;
             4'd1:  thr[15:8]  <= f_data;
             4'd2:  thr[23:16] <= f_data;
-            4'd3:  ncls_m1    <= f_data[3:0];
+            4'd3:  begin
+              ncls_m1    <= f_data[3:0];
+              mic_r[3:0] <= f_data[7:4];
+            end
             4'd4:  begin
               cfg    <= (f_data[7:4] == 4'hA) ? f_data[3:0] : 4'd0;
               cfg_ok <= (f_data[7:4] == 4'hA);
@@ -358,6 +369,8 @@ module tv_engine (
             default: begin
               seven  <= f_data[0] & cfg_ok;
               beep   <= f_data[1] & cfg_ok;
+              cview  <= f_data[2] & cfg_ok;
+              mic_r[7:4] <= {f_data[6], f_data[5:3]};
               f_stop <= 1'b1;
               st     <= S_START;
             end

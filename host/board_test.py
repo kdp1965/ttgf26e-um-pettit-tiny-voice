@@ -143,7 +143,7 @@ def play(path):
     getattr(tt.shuttle, NAME).enable()
     tt.clock_project_PWM(16384000)
     tt.reset_project(True)
-    Pin(G("ui_in1"), Pin.OUT, value=1)    # ui_in[1]: show the class number (the SDK leaves the inputs to the DIP switches)
+    Pin(G("ui_in1"), Pin.OUT, value=1)    # ui_in[1]: uo_out[7] enabled (the SDK leaves the inputs to the DIP switches)
     Pin(G("ui_in2"), Pin.OUT, value=GAIN & 1)
     Pin(G("ui_in3"), Pin.OUT, value=(GAIN >> 1) & 1)
     Pin(G("ui_in4"), Pin.OUT, value=0)

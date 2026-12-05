@@ -20,6 +20,7 @@ module tb;
   integer game = 0;                    // ui_in[4]
   integer debug = 0;                   // ui_in[5]
   integer bank = 0;                    // ui_in[7:6]
+  integer mute = 0;                    // ui_in[1] low: uo_out[7] must stay low
   integer cfg = 0;                     // what the flash header's configuration byte asks for
                                        // (the testbench has to know which pins to read)
   initial begin
@@ -27,6 +28,7 @@ module tb;
     if ($value$plusargs("game=%d", game)) ;
     if ($value$plusargs("debug=%d", debug)) ;
     if ($value$plusargs("bank=%d", bank)) ;
+    if ($value$plusargs("mute=%d", mute)) ;
     if ($value$plusargs("cfg=%d", cfg)) ;
   end
   reg sd = 1'b0;
@@ -46,7 +48,7 @@ module tb;
 `ifdef GL_TEST
       .VPWR(VPWR), .VGND(VGND),
 `endif
-      .ui_in(rt_on ? rt_ui : {bank[1:0], debug[0], game[0], gain[1:0], 1'b0, sd}), .uo_out(uo), .uio_in(uio_in), .uio_out(uio_out), .uio_oe(uio_oe),
+      .ui_in(rt_on ? rt_ui : {bank[1:0], debug[0], game[0], gain[1:0], ~mute[0], sd}), .uo_out(uo), .uio_in(uio_in), .uio_out(uio_out), .uio_oe(uio_oe),
       .ena(1'b1), .clk(clk), .rst_n(rst_n)
   );
 
@@ -56,13 +58,27 @@ module tb;
   wire sck = uo[0], ws = uo[1];
   integer slot = 40, sn = -1;
   reg ws_d = 1'b0;      // the first sample period has no WS edge: the chip reads zero
+  // The microphone is whatever the chip has been set for: its word starts
+  // `m_first` SCK periods after WS falls (1 is I2S; 33 and on is the right
+  // half), and its data comes `m_late` clocks after SCK falls.  With the
+  // RTL the model follows the chip's own settings as they change, so that
+  // the samples the chip should read are the same whatever the settings:
+  // the trace only matches if the chip really uses them.  (+micdly=N: once
+  // the chip samples anywhere but at its usual clock, the data is N clocks late.)
+  integer micdly = 0, m_first = 1, m_late = 0, bitn;
+  initial if ($value$plusargs("micdly=%d", micdly)) ;
   always @(negedge sck) begin
     #2;
+`ifndef GL_TEST
+    m_first = 1 + $signed(dut.fe.m_off) + (dut.fe.m_right ? 32 : 0);
+    m_late  = (dut.fe.m_ph != 4'd0) ? micdly : 0;
+`endif
     if (!rst_n) begin slot = 40; sn = -1; ws_d = 1'b0; end      // nothing counts before the reset is released
     else if (!ws && ws_d) begin slot = 0; sn = sn + 1; end
     else slot = slot + 1;
     ws_d = ws;
-    sd = (sn >= 0 && sn < NS && slot >= 1 && slot <= 24) ? smem[sn][24-slot] : 1'b0;
+    bitn = slot - m_first;
+    sd <= #(m_late * 60) (sn >= 0 && sn < NS && bitn >= 0 && bitn <= 23) ? smem[sn][23-bitn] : 1'b0;
   end
 
   // ---- the flash: Fast Read Quad I/O (EBh) only ----
@@ -117,8 +133,12 @@ module tb;
   // here: those are decoded below)
   wire dbg_on7 = debug[0] & ~cfg[2], dbg_on3 = debug[0] & cfg[2];
   wire [5:0] uo_p = {uo[7] & ~dbg_on7, uo[6:4], uo[3] & ~dbg_on3, uo[2] & ~cfg[1]};
+  reg mute_bad = 1'b0;
   always @(negedge clk) begin
     cyc = cyc + 1;
+    if (mute && rst_n && !rt_on && uo[7] !== 1'b0 && !mute_bad) begin
+      $display("ERROR: uo_out[7] high with ui_in[1] low"); mute_bad = 1'b1;
+    end
     if (rst_n && uo_p !== uo_d) begin
       $fdisplay(fp, "P %0d %b", cyc, uo_p);
       uo_d = uo_p;
@@ -253,12 +273,19 @@ module tb;
 `endif
 
 `ifndef GL_TEST
+  // say when the chip takes a microphone timing from the flash
+  always @(dut.fe.m_off or dut.fe.m_right or dut.fe.m_ph) if (rst_n)
+    $display("microphone timing set: the word starts in SCK period %0d, bits taken at clock %0d; the model's data is %0d clocks late",
+             1 + $signed(dut.fe.m_off) + (dut.fe.m_right ? 32 : 0), 7 ^ dut.fe.m_ph, (dut.fe.m_ph != 4'd0) ? micdly : 0);
+
   // the front end's pass over the 16 bands must be over before the next one starts
   integer pass_len = 0, pass_max = 0;
+  reg frame_seen = 1'b0;
   always @(posedge clk) begin
     if (dut.fe.st != 4'd0) pass_len = pass_len + 1;
     else begin if (pass_len > pass_max) pass_max = pass_len; pass_len = 0; end
-    if (dut.fe.st != 4'd0 && dut.fe.ph == 10'd383) begin $display("ERROR: the front end's pass ran into the next sample"); $finish; end
+    if (dut.fe.st != 4'd0 && dut.fe.rel == 6'd22 && dut.fe.ph[3:0] == 4'd15 && !frame_seen) begin $display("ERROR: the front end's pass ran into the next sample"); $finish; end
+    frame_seen <= dut.fe.frame_tick ? 1'b1 : (dut.fe.st == 4'd0) ? 1'b0 : frame_seen;      // (the settings may move the point once, at a frame's end)
   end
   final $display("longest front end pass: %0d clocks of 1024", pass_max);
 

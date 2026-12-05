@@ -219,13 +219,16 @@ trained on.
 
 Set the clock to 16.384 MHz (not below 16.0 MHz: the microphone's clock is clk/16 and must
 stay at or above 1 MHz). Program the flash with `test/flash.bin` (written by
-`python -m tv.hw runs/<name>/weights.npz`; the QE bit of the flash must be set). Hold
-`ui_in[1]` low, reset, and say one of the words about 20 cm from the microphone.
+`python -m tv.hw runs/<name>/weights.npz`; the QE bit of the flash must be set). Reset, and
+say one of the words about 20 cm from the microphone.
 
-| `ui_in[1]` | `uo_out[6:2]` shows |
-|---|---|
-| 0 | the five LEDs |
-| 1 | the class number of the last word accepted on `[5:2]`, and `[6]` high once there has been one |
+`uo_out[6:2]` shows the five LEDs. A flash image can ask for the class number of the last
+word accepted instead (header byte 15, bit 2: the number on `[5:2]`, and `[6]` high once
+there has been a word).
+
+`ui_in[1]` is the enable for `uo_out[7]`: the pin stays low unless `ui_in[1]` is high. A
+speaker or amplifier on that pin can so be kept quiet, for instance while the flash is
+programmed or another design is selected and the pin would otherwise click.
 
 `ui_in[3:2]` is the microphone gain: 0 x1, 1 x4, 2 x16, 3 x64 (or the flash can turn on the
 automatic gain, below). With a real MEMS microphone
@@ -345,6 +348,23 @@ So at the same number of false accepts, five points more words are heard; the we
 "red", goes from 60% to 70%. The values are in `tv/hw.py` (`COLOUR_THRESHOLDS`); they are
 used with `--perword`, and can be tuned again once there are recordings from the real
 microphone.
+
+### The microphone's timing (flash header byte 3, high half; byte 15, bits 6..3)
+
+Unless the flash says otherwise the chip expects standard I2S: the word in the left half of
+the WS period, its top bit in the second SCK period, each bit taken at the last clock before
+SCK rises. Three settings cover a microphone, or a board, that differs:
+
+| Setting | Range | For |
+|---|---|---|
+| Where the word starts | four SCK periods earlier to three later | a microphone whose top bit is not where I2S puts it (one earlier is "left justified") |
+| At which clock of the SCK period a bit is taken | any of the 16 | data that settles late: a slow output, a level shifter, a long wire |
+| Left or right half of the WS period | | a microphone whose L/R pin is tied the other way |
+
+`flash_image(layers, mic=dict(start=1, phase=7, right=False))` are the values the chip uses
+unasked. A start that is one too late only halves the sound, which the gain absorbs; one
+too early loses the sign bit, and loud sound becomes garbage, so that is the setting to try
+first if a microphone gives nonsense.
 
 ### A tone for every word (header byte 15, bit 1)
 

@@ -4,7 +4,7 @@ from flash.  This file fixes the RAM layout and the flash image, writes the
 parameter file the RTL includes, and has the streaming reference model the
 RTL is checked against.
 
-    python -m tv.hw runs/s64/weights.npz [--config=N] [--bright=32] [--balance=R,G,B] [--agc[=RELEASE]] [--perword] [--fast] [--ramtest] [--seven] [--beep]
+    python -m tv.hw runs/s64/weights.npz [--config=N] [--bright=32] [--balance=R,G,B] [--agc[=RELEASE]] [--perword] [--fast] [--ramtest] [--seven] [--beep] [--classview]
                                             -> src/net_params.vh, test/flash.hex, test/flash.bin
 
 RAM: for every layer a buffer of K columns of its input (K = kernel size),
@@ -18,7 +18,10 @@ class.  The header is what makes one chip serve any word set:
 
     0..2    the threshold, low byte first: a word is accepted when its score
             beats silence (class 0) and unknown (class 1) by more than this
-    3       the number of classes - 1 (classes 2 and up are words; 16 at most)
+    3       low half: the number of classes - 1 (classes 2 and up are words;
+            16 at most).  High half: at which of the 16 clocks of the
+            microphone's SCK period a bit is taken, as 7 XOR this (0: clock
+            7, the last before SCK rises)
     4       configuration: A0h + bit 0 an I2C display on uio[7:6], bit 1
             WS2812 pixels on uo_out[2], bit 2 the debug stream on uo_out[3],
             bit 3 the game sounds a color's tone when the player says it;
@@ -39,6 +42,11 @@ class.  The header is what makes one chip serve any word set:
             has a color (below) paints the next pixel with it
             bit 1: outside the game, uo_out[7] sounds a tone for 0.2 s for
             every accepted word (a pitch per class) instead of changing level
+            bit 2: uo_out[6:2] shows the class number of the last word, not
+            the LEDs
+            bits 5..3: the microphone's word starts this many SCK periods
+            after the second one (two's complement, -4 .. 3; 0 is I2S)
+            bit 6: the microphone's word is in the right half of the WS period
     16..31  per class, what accepting it does to the five LEDs: bits 4..0 are
             a mask, bits 6..5 say what to do with it: 0 turn those on, 1 turn
             those off, 2 show exactly those, 3 toggle those
@@ -156,7 +164,7 @@ def word_colours(colours=None, brightness=32, balance=(100, 100, 100)):
 
 
 def flash_image(layers, threshold=None, actions=None, labels=None, config=0, brightness=32, balance=(100, 100, 100), palette=None,
-                thresholds=None, agc=None, fast=False, ramtest=False, seven=False, colours=None, beep=False):
+                thresholds=None, agc=None, fast=False, ramtest=False, seven=False, colours=None, beep=False, class_view=False, mic=None):
     """The 64 KB a bank of the flash holds.  labels: a string per class (the
     color words' by default); config: CFG_* bits added together; brightness
     and balance: see pixel_levels; palette: five (red, green, blue), each 0..3;
@@ -167,6 +175,12 @@ def flash_image(layers, threshold=None, actions=None, labels=None, config=0, bri
     words' by default), stored scaled by brightness and balance."""
     agc_byte = 0 if agc is None else 1 | int(agc.get("gmax", 6)) << 1 | AGC_RELEASE[int(agc.get("release", 1000))] << 4
     agc_byte |= 0x40 if fast else 0
+    # the microphone's timing: dict(phase=7, start=1, right=False) is what the chip does unasked
+    mic = dict(mic or {})
+    m_ph = (int(mic.get("phase", 7)) ^ 7) & 15
+    m_off = int(mic.get("start", 1)) - 1
+    assert -4 <= m_off <= 3
+    b15_mic = (m_off & 7) << 3 | (0x40 if mic.get("right") else 0)
     pal = [r | g << 2 | b << 4 for r, g, b in (PALETTE if palette is None else palette)]
     assert len(pal) == 5
     ncls = layers[-1][0].shape[0]
@@ -176,7 +190,7 @@ def flash_image(layers, threshold=None, actions=None, labels=None, config=0, bri
     labels = (list(LABELS if labels is None else labels) + [""] * MAX_CLASSES)[:MAX_CLASSES]
     thr = THRESHOLD if threshold is None else int(threshold)
     cfg = 0xA0 | int(config)
-    img = bytearray(thr.to_bytes(3, "little") + bytes([ncls - 1, cfg] + pixel_levels(brightness, balance) + pal + [agc_byte, 0x5A if ramtest else 0, (1 if seven else 0) | (2 if beep else 0)]) + bytes(actions))
+    img = bytearray(thr.to_bytes(3, "little") + bytes([(ncls - 1) | m_ph << 4, cfg] + pixel_levels(brightness, balance) + pal + [agc_byte, 0x5A if ramtest else 0, (1 if seven else 0) | (2 if beep else 0) | (4 if class_view else 0) | b15_mic]) + bytes(actions))
     assert len(img) == HEADER
     for (w, b, s, d) in layers:
         co, ci, k = w.shape
@@ -361,7 +375,7 @@ if __name__ == "__main__":
                       balance=tuple(int(v) for v in opt.get("balance", "100,100,100").split(",")),
                       agc=dict(release=1000 if opt["agc"] == "1" else int(opt["agc"])) if "agc" in opt else None,
                       thresholds=(COLOUR_THRESHOLDS_FAST if "fast" in opt else COLOUR_THRESHOLDS) if "perword" in opt else None,
-                      fast="fast" in opt, ramtest="ramtest" in opt, seven="seven" in opt, beep="beep" in opt)
+                      fast="fast" in opt, ramtest="ramtest" in opt, seven="seven" in opt, beep="beep" in opt, class_view="classview" in opt)
     print("threshold %d, %d classes" % (THRESHOLD, layers[-1][0].shape[0]))
     open(os.path.join(root, "test", "flash.hex"), "w").write("\n".join("%02x" % v for v in img) + "\n")
     open(os.path.join(root, "test", "flash.bin"), "wb").write(img)

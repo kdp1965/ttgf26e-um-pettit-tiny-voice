@@ -3,7 +3,8 @@
 // Tiny Voice: an I2S microphone in, a keyword spotter, five LEDs out.
 //
 //   ui_in[0]     microphone SD
-//   ui_in[1]     what uo_out[6:2] shows: 0 the LEDs, 1 the class of the last word
+//   ui_in[1]     uo_out[7] enable: the pin is low unless this is high (so that
+//                a speaker on it can be kept quiet)
 //   ui_in[3:2]   microphone gain: 0 x1, 1 x4, 2 x16, 3 x64 (ignored when the
 //                flash turns the automatic gain on)
 //   ui_in[4]     game mode: the LEDs and uo_out[7] belong to the memory game
@@ -13,8 +14,9 @@
 //   uo_out[0]    microphone SCK (clk/16)
 //   uo_out[1]    microphone WS (clk/1024)
 //   uo_out[6:2]  five LEDs (with the color words: bit 2 red, then green, blue,
-//                yellow, white); or with ui_in[1] high, [5:2] the class number
-//                of the last word accepted and [6] high once there has been one
+//                yellow, white); or, if the flash header says so (byte 15,
+//                bit 2), [5:2] the class number of the last word accepted
+//                and [6] high once there has been one
 //   uo_out[7]    changes level every time a word is accepted: the strobe for
 //                either view.  In game mode, the game's tone (a square wave for
 //                a buzzer); with the debug stream on, the stream.
@@ -42,7 +44,7 @@
 //   bit 3        in the game, a color the player says right sounds its tone
 //
 // After every reset the RAM is tested for 1.4 ms (tv_bist) before anything
-// else runs.  If the test finds a fault, the class view (ui_in[1] high)
+// else runs.  If the test finds a fault, the class view (see uo_out[6:2])
 // shows class 15 without its "there has been one" bit, 01111 on
 // uo_out[6:2], until the first word is accepted; the debug stream's first
 // packet has the details.
@@ -159,9 +161,11 @@ module tt_um_pettit_tiny_voice (
   wire [7:0]  lvl_b;
   wire [29:0] pal;
   wire [5:0]  agc;
+  wire [7:0]  mic;
   wire        seven;
   wire        beep;
   wire        beep_tone;
+  wire        cview;
   wire        paint;
   wire [23:0] paint_rgb;
   wire        lbl_start;
@@ -223,6 +227,7 @@ module tt_um_pettit_tiny_voice (
       .rst_n     (rst_c),
       .sd        (ui_in[0]),
       .gain      (ui_in[3:2]),
+      .mic       (mic),
       .agc       (agc),
       .sck       (mic_sck),
       .ws        (mic_ws),
@@ -264,8 +269,10 @@ module tt_um_pettit_tiny_voice (
       .lvl_b     (lvl_b),
       .pal       (pal),
       .agc       (agc),
+      .mic       (mic),
       .seven     (seven),
       .beep      (beep),
+      .cview     (cview),
       .paint     (paint),
       .paint_rgb (paint_rgb),
       .ramtest   (rt_ask),
@@ -443,7 +450,7 @@ module tt_um_pettit_tiny_voice (
   // game mode, the game's LEDs
   // (a RAM that failed its test shows as class 15, not valid, until a word is heard)
   wire [4:0]  cls  = (bist_fail && lastk == 4'd0) ? 5'b01111 : {|lastk, lastk};
-  wire [4:0]  view = game_mode ? game_leds : ui_in[1] ? cls : leds;
+  wire [4:0]  view = game_mode ? game_leds : cview ? cls : leds;
 
   // Outside the game, a tone for every accepted word, if the flash asks
   tv_beep beeper (
@@ -474,7 +481,8 @@ module tt_um_pettit_tiny_voice (
 
   // In the RAM test mode: the RAM's output; the three chip selects high,
   // the other bidirectional pins inputs
-  assign uo_out  = rt ? r_rdata     : {out7, view[4:2], out3, out2, mic_ws, mic_sck};
+  // uo_out[7] is low unless ui_in[1] is high.
+  assign uo_out  = rt ? r_rdata     : {out7 & ui_in[1], view[4:2], out3, out2, mic_ws, mic_sck};
   assign uio_out = rt ? 8'b11000001 : {i2c_out, dout[3], dout[2], sck,  dout[1], dout[0], cs_n};
   assign uio_oe  = rt ? 8'b11000001 : {i2c_oe,  doe[3],  doe[2],  1'b1, doe[1],  doe[0],  1'b1};
 

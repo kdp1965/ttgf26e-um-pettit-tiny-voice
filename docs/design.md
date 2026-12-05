@@ -44,7 +44,7 @@ Everything is integer arithmetic. The same arithmetic is written in Python (`tv/
 | Pin | Direction | Use |
 |---|---|---|
 | `ui_in[0]` | in | microphone data (I2S SD) |
-| `ui_in[1]` | in | what `uo_out[6:2]` shows: 0 the LEDs, 1 the class of the last word |
+| `ui_in[1]` | in | enable for `uo_out[7]`: the pin is low unless this is high |
 | `ui_in[3:2]` | in | microphone gain: 0 x1, 1 x4, 2 x16, 3 x64 |
 | `ui_in[4]` | in | game mode: the LEDs and `uo_out[7]` belong to the memory game |
 | `ui_in[5]` | in | debug stream: `uo_out[7]` is a 115200 baud serial output |
@@ -190,7 +190,7 @@ second condition matters: without it, words a second apart were mostly lost, bec
 score had not fallen back in between.
 
 Accepting a word does three things: `uo_out[7]` changes level, the class number is latched
-(visible on `uo_out[5:2]` with `ui_in[1]` high), and the LEDs change as the flash header says
+(visible on `uo_out[5:2]` if the flash asks for the class view), and the LEDs change as the flash header says
 for that class.
 
 ## The memory game, the debug stream and the weight banks
@@ -322,6 +322,23 @@ So at the same number of false accepts, five points more words are heard; the we
 used with `--perword`, and can be tuned again once there are recordings from the real
 microphone.
 
+### The microphone's timing (flash header byte 3, high half; byte 15, bits 6..3)
+
+Unless the flash says otherwise the chip expects standard I2S: the word in the left half of
+the WS period, its top bit in the second SCK period, each bit taken at the last clock before
+SCK rises. Three settings cover a microphone, or a board, that differs:
+
+| Setting | Range | For |
+|---|---|---|
+| Where the word starts | four SCK periods earlier to three later | a microphone whose top bit is not where I2S puts it (one earlier is "left justified") |
+| At which clock of the SCK period a bit is taken | any of the 16 | data that settles late: a slow output, a level shifter, a long wire |
+| Left or right half of the WS period | | a microphone whose L/R pin is tied the other way |
+
+`flash_image(layers, mic=dict(start=1, phase=7, right=False))` are the values the chip uses
+unasked. A start that is one too late only halves the sound, which the gain absorbs; one
+too early loses the sign bit, and loud sound becomes garbage, so that is the setting to try
+first if a microphone gives nonsense.
+
 ### A tone for every word (header byte 15, bit 1)
 
 Outside the game `uo_out[7]` changes level once per accepted word, which is a strobe for
@@ -418,13 +435,13 @@ The network's 880 bytes and the filter state's 144 fill the RAM exactly.
 | Bytes | Meaning |
 |---|---|
 | 0 .. 2 | the threshold, low byte first |
-| 3 | the number of classes minus one (16 classes at most) |
+| 3 | low half: the number of classes minus one (16 classes at most); high half: the clock of the SCK period at which a microphone bit is taken, as 7 XOR this |
 | 4 | configuration: `A0h` plus bit 0 an I2C display on `uio[7:6]`, bit 1 WS2812 pixels on `uo_out[2]`, bit 2 the debug stream on `uo_out[3]`, bit 3 the game's tone for a color said right; any value without `Ah` in its high half means none of them |
 | 5 .. 7 | how bright the pixels' red, green and blue are (0 to 255 each) |
 | 8 .. 12 | the color of each of the five pixels: bits 1..0 red, 3..2 green, 5..4 blue, each 0 off, 1 a quarter, 2 half, 3 all of that color's level |
 | 13 | the automatic gain: bit 0 on (the gain pins are then ignored), bits 3..1 the most gain it may use as a power of two (6 is x64), bits 5..4 how long the quiet must last before a step up (0: 2 s, 1: 1 s, 2: 4 s, 3: 0.5 s); bit 6: a decision every 80 ms; needs `Ah` in byte 4's high half |
 | 14 | 5Ah: the chip is a RAM tester from 160 ms after reset until the next reset |
-| 15 | bit 0: seven pixels, not five (the game's colors on pixels 0, 2, 4, 6; otherwise the words paint the pixels one after the other); bit 1: outside the game, a 0.2 s tone on `uo_out[7]` for every accepted word, a pitch per class |
+| 15 | bit 0: seven pixels, not five (the game's colors on pixels 0, 2, 4, 6; otherwise the words paint the pixels one after the other); bit 1: outside the game, a 0.2 s tone on `uo_out[7]` for every accepted word, a pitch per class; bit 2: `uo_out[6:2]` shows the class number of the last word, not the LEDs; bits 5..3: the microphone's word starts this many SCK periods after the second (-4 .. 3); bit 6: the microphone's word is in the right half of the WS period |
 | 16 .. 31 | per class, what accepting it does to the LEDs: bits 4..0 a mask, bits 6..5 the operation (0 turn those on, 1 turn those off, 2 show exactly those, 3 toggle those) |
 | 32 .. 3231 | layer 1 |
 | 3232 .. 15647 | layer 2 |
