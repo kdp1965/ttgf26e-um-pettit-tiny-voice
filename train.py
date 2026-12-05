@@ -39,8 +39,8 @@ freq = np.bincount(ytr, minlength=ncls).astype(np.float64)
 present = freq > 0
 cw = np.where(present, (freq[present].mean() / np.maximum(freq, 1)) ** 0.5, 0.0)
 cw_t = torch.tensor(cw, dtype=torch.float32, device=dev)
-net = model.FloatNet(args.arch).to(dev)
-print("%s: %d weights, %d training examples, class counts %s" % (args.arch, model.Net(args.arch).n_weights(), len(xtr), freq.astype(int).tolist()))
+net = model.FloatNet(args.arch, n_out=ncls).to(dev)
+print("%s: %d weights, %d training examples, class counts %s" % (args.arch, model.Net(args.arch, n_out=ncls).n_weights(), len(xtr), freq.astype(int).tolist()))
 X = torch.tensor(xtr, dtype=torch.float32, device=dev)
 Y = torch.tensor(ytr, device=dev)
 
@@ -81,7 +81,7 @@ def run(epochs, lr, tag):
 
 run(args.epochs, args.lr, "float")
 net.eval()
-net = net.fold_into(model.Net(args.arch).to(dev))
+net = net.fold_into(model.Net(args.arch, n_out=ncls).to(dev))
 print("folded: dev noisy %.4f; weights outside the 8-bit range: %s" % (evaluate_torch("dev_noisy"), [int((w.abs() > 127 / model.W_STEP).sum()) for w in net.w]))
 net.quant = True
 print("rounded, before retraining: dev noisy %.4f" % evaluate_torch("dev_noisy"))

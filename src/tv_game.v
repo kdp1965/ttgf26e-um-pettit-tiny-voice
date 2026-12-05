@@ -35,7 +35,7 @@
 // chip shows the sequence and at the end of a game, never while it listens,
 // and the game takes no notice of the recognizer until 0.6 s after the last
 // tone.  With `echo` high (a bit of the flash's configuration) a color the
-// player says right sounds its tone too, for the 0.2 s its LED flashes, as
+// player says right sounds its tone too, for the 0.3 s its LED flashes, as
 // the game with buttons does.  Words accepted while that tone sounds are
 // ignored, so the tone cannot be taken for a color; but the microphone
 // hears it, and a color said over it may be recognized worse.
@@ -73,8 +73,8 @@ module tv_game (
   localparam [7:0] T_SHOW_ON  = 8'd20;    // a color of the sequence
   localparam [7:0] T_SHOW_OFF = 8'd6;     // the gap after it
   localparam [7:0] T_GUARD    = 8'd30;    // after the last tone, before listening
-  localparam [7:0] T_FLASH    = 8'd10;    // the LED of a color that was heard
-  localparam [7:0] T_ROUND    = 8'd25;    // between rounds
+  localparam [7:0] T_FLASH    = 8'd15;    // the LED of a color that was heard
+  localparam [7:0] T_ROUND    = 8'd50;    // between rounds: a clear pause after the last answer's flash
   localparam [7:0] T_LOSE     = 8'd50;    // the buzz
   localparam [7:0] T_WIN      = 8'd64;    // the fanfare
   localparam [7:0] T_SCORE    = 8'd150;   // the score
@@ -190,7 +190,7 @@ module tv_game (
     case (gs)
 
       // A light running round the four colors
-      G_IDLE: leds = led_of(t[5:4]);
+      G_IDLE: leds = led_of({t[4], t[5]});     // red, yellow, blue, white: round the corners of a board
 
       G_SHOW_ON: begin
         leds    = led_of(cur);

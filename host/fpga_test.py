@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""fpga_test.py [WEIGHTS.npz] [--port=/dev/cu.usbmodem...] [--gap=1.2] [--seed=5] [--gain=0] [--bank=0] [--thr=N] [--debug] [--cfg=N] [--bright=32] [--balance=R,G,B] [--agc[=RELEASE]] [--perword] [--fast] [--noflash]
+"""fpga_test.py [WEIGHTS.npz] [--port=/dev/cu.usbmodem...] [--gap=1.2] [--seed=5] [--gain=0] [--bank=0] [--thr=N] [--debug] [--cfg=N] [--bright=32] [--balance=R,G,B] [--agc[=RELEASE]] [--perword] [--fast] [--seven] [--noflash]
 
 Tiny Voice on the Tiny Tapeout FPGA breakout, with no microphone: the board's
 RP2350 programs the QSPI PMOD's flash with the weights and then plays test-set
@@ -18,7 +18,8 @@ WS2812 pixels (recorded and compared too; --bright and --balance, three
 percentages, set their levels), 4 the debug stream on uo_out[3].
 --agc turns the automatic gain on (RELEASE: blocks of 2 ms of quiet before a
 step up: 1000, 500, 2000 or 250); --perword gives the words the thresholds
-of their own in tv/hw.py; --fast asks for a decision every 80 ms.  Needs the bitstream (make -C fpga), mpremote, and the datasets."""
+of their own in tv/hw.py; --fast asks for a decision every 80 ms; --seven for seven
+pixels, painted by the color words as they are said.  Needs the bitstream (make -C fpga), mpremote, and the datasets."""
 import os, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(here, ".."))
@@ -37,13 +38,14 @@ cfg, bright = int(opt.get("cfg", 0)), int(opt.get("bright", 32))
 balance = tuple(int(v) for v in opt.get("balance", "100,100,100").split(","))
 agc = dict(release=int(opt["agc"]) if opt["agc"] != "1" else 1000, gmax=6) if "agc" in opt else None
 fast = "fast" in opt
+seven = "seven" in opt
 thresholds = (hw.COLOUR_THRESHOLDS_FAST if fast else hw.COLOUR_THRESHOLDS) if "perword" in opt else None
 build = os.path.join(here, "build")
 os.makedirs(build, exist_ok=True)
 
 # ---- the flash image and the speech ----
 layers = hw.load_layers(weights)
-open(os.path.join(build, "flash.bin"), "wb").write(hw.flash_image(layers, thr, config=cfg, brightness=bright, balance=balance, thresholds=thresholds, agc=agc, fast=fast))
+open(os.path.join(build, "flash.bin"), "wb").write(hw.flash_image(layers, thr, config=cfg, brightness=bright, balance=balance, thresholds=thresholds, agc=agc, fast=fast, seven=seven))
 d = np.load(os.path.join(data.CACHE, "audio_test.npz"))
 rng = np.random.default_rng(seed)
 order = rng.permutation(np.arange(2, 9))
@@ -74,7 +76,7 @@ if agc:
     xc = np.concatenate([xc[:s0], xa])
     print("automatic gain: it went through", sorted(set(int(v) for v in gains[0])), "(powers of two)")
 feats = frontend.features(xc[None, :])[0]
-ref = hw.Stream(layers, thr, thresholds=thresholds, fast=fast)
+ref = hw.Stream(layers, thr, thresholds=thresholds, fast=fast, colours=hw.word_colours(None, bright, balance))
 expect = []
 uart = [0xF2, 0, 0, 0, 0, 0, 0]      # the debug stream: the RAM test's result (nothing wrong), then a
                                      # packet per frame, and one per decision
@@ -88,7 +90,7 @@ for f, fr in enumerate(feats):
             line = "".join("%04x" % p for p in disp.window())
             if not dexp or dexp[-1] != line:
                 dexp.append(line)
-        line = "".join("%02x" % b for b in hw.pixel_frame(ref.leds, hw.pixel_levels(bright, balance)))
+        line = "".join("%02x" % b for b in (hw.painted_frame(ref.px) if seven else hw.pixel_frame(ref.leds, hw.pixel_levels(bright, balance))))
         if not pexp or pexp[-1] != line:
             pexp.append(line)
     uart += [0xF0] + [int(v) for v in fr]
@@ -180,12 +182,13 @@ if cfg & 2:
     raw = bytes.fromhex("".join(l[2:] for l in out.split("\n") if l.startswith("X ")))
     words = [int.from_bytes(raw[i:i + 4], "little") & 0xFFFFFF for i in range(0, len(raw), 4)]
     pgot = []
-    for i in range(0, len(words) - 4, 5):
-        line = "".join("%06x" % w for w in words[i:i + 5])
+    npx = 7 if seven else 5
+    for i in range(0, len(words) - npx + 1, npx):
+        line = "".join("%06x" % w for w in words[i:i + npx])
         if not pgot or pgot[-1] != line:
             pgot.append(line)
     ok = pgot[:len(pexp)] == pexp and len(pgot) <= len(pexp) + 2
-    print("pixels:  %d frames of 5 pixels; %s" % (len(words) // 5, "THE SAME as the reference (%d changes)" % len(pexp) if ok else "DIFFERENT"))
+    print("pixels:  %d frames of %d pixels; %s" % (len(words) // npx, npx, "THE SAME as the reference (%d changes)" % len(pexp) if ok else "DIFFERENT"))
     if not ok:
         print("  got     ", pgot[:8], "\n  expected", pexp[:8])
     else:

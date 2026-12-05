@@ -202,23 +202,27 @@ module tb;
     end else $fdisplay(fdp, "ERROR: a transaction of %0d bytes", ibytes);
   end
 
-  // ---- the pixels: 120 bits on uo_out[2], high for 5 clocks (0) or 13 (1),
-  // 20 clocks apart; the 15 bytes go to pix.txt whenever they change ----
+  // ---- the pixels: 120 bits (five pixels) or 168 (seven) on uo_out[2], high
+  // for 5 clocks (0) or 13 (1), 20 clocks apart; the bytes go to pix.txt
+  // whenever they change ----
   integer fpx, p_up = 0, p_n = 0, p_last = 0;
-  reg [119:0] p_sh, p_shown = 120'hx;
+  reg [167:0] p_sh, p_shown = 168'hx;
   initial fpx = $fopen("pix.txt", "w");
   always @(posedge uo[2]) if (cfg[1] && rst_n) begin
     if (p_n != 0 && cyc - p_up != 20) begin
       // a gap: the frame before is complete
-      if (p_n != 120) $fdisplay(fpx, "ERROR: a frame of %0d bits", p_n);
-      else if (p_sh !== p_shown) begin $fdisplay(fpx, "%h", p_sh); p_shown = p_sh; end
+      if (p_n != 120 && p_n != 168) $fdisplay(fpx, "ERROR: a frame of %0d bits", p_n);
+      else if (p_sh !== p_shown) begin
+        if (p_n == 120) $fdisplay(fpx, "%h", p_sh[119:0]); else $fdisplay(fpx, "%h", p_sh);
+        p_shown = p_sh;
+      end
       p_n = 0;
     end
     p_up = cyc;
   end
   always @(negedge uo[2]) if (cfg[1] && rst_n) begin
     if (cyc - p_up != 5 && cyc - p_up != 13) $fdisplay(fpx, "ERROR: high for %0d clocks", cyc - p_up);
-    p_sh = {p_sh[118:0], (cyc - p_up) > 9};
+    p_sh = (p_n == 0) ? {167'd0, (cyc - p_up) > 9} : {p_sh[166:0], (cyc - p_up) > 9};
     p_n = p_n + 1;
   end
 

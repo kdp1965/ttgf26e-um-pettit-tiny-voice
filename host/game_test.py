@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""game_test.py [WEIGHTS.npz] [--port=/dev/cu.usbmodem...] [--rounds=5] [--seed=1]
+"""game_test.py [WEIGHTS.npz] [--port=/dev/cu.usbmodem...] [--rounds=5] [--seed=1] [--pixels]
 
 The memory game on the FPGA, played by this script instead of a person.  It
 streams sound to the board as host/live.py does, watches the five LEDs and
 the tone, and answers with words from the test set:
 
   1. says "on", and checks that a sequence is shown
-  2. says each round's colors back, for --rounds rounds; a word the design
-     did not hear (no flash of its LED) is said again, as a player would
+  2. says each round's colors back, for --rounds rounds, one at a time: the
+     next when the LED of the one before has flashed; a word the design did
+     not hear (no flash) is said again, as a player would
   3. then says a wrong color, and checks the buzz and the score
   4. says "on" while the score shows (a new game must start), then "off"
      (the running light must come back)
+
+--pixels: for a flash image with the WS2812 pixels and the echo tone on
+(configuration 10).  uo_out[2] is then the pixels' data, not the red LED, so
+red is known by its tone sounding with none of the other three LEDs lit.
 
 The flash must hold the weights in bank 0 and the board the bitstream: run
 host/fpga_test.py once first."""
@@ -59,6 +64,7 @@ def main():
     weights = args[0] if args else os.path.join(here, "..", "runs", "s64-multi", "weights.npz")
     port = opt.get("port") or "/dev/" + sorted(p for p in os.listdir("/dev") if p.startswith("cu.usbmodem"))[0]
     rounds = int(opt.get("rounds", 5))
+    pixels = "pixels" in opt
     rng = np.random.default_rng(int(opt.get("seed", 1)))
     clips = pick_clips(hw.load_layers(weights), rng)
 
@@ -145,7 +151,7 @@ def main():
                             say([wrong]); phase = "wrong"; t_mark = now()
                         else:
                             echoes = 0
-                            say(seq); phase = "answer"
+                            say(seq[:1]); phase = "answer"     # one color at a time: the next when this one's LED has flashed
                 elif phase in ("watch", "again") and not shown and quiet and now() - t_mark > 6.0:
                     retries += 1
                     if retries > 6:
@@ -155,20 +161,20 @@ def main():
                     retries += 1; again += 1
                     if retries > 12:
                         problems.append("the design stopped hearing the words"); break
-                    say(prev_seq[echoes:])
+                    say(prev_seq[echoes:echoes + 1])
                 elif phase == "wrong" and quiet and now() - t_mark > 4.0:
                     problems.append("no buzz after a wrong color"); break
                 elif phase == "lost" and now() - t_mark > 1.8:
                     # the buzz lasts a second; what the LEDs show after it is the score
                     score_seen = leds
                     log("score  %s (LEDs in binary)" % score_seen)
-                    if score_seen != done_rounds:
+                    if score_seen != (done_rounds & 30 if pixels else done_rounds):
                         problems.append("score %s after %d rounds" % (score_seen, done_rounds))
                     shown = []
                     say(["on"]); phase = "again"; t_mark = now()
                 elif phase == "off" and now() - t_mark > 4.0:
                     log("after 'off': LEDs seen %s, tone %s" % (sorted(idle_leds), "heard" if snd else "silent"))
-                    if idle_leds != {1, 4, 8, 16}:
+                    if idle_leds - {0} != ({4, 8, 16} if pixels else {1, 4, 8, 16}):
                         problems.append("no running light after 'off'")
                     ok = True
                     phase = "done"
@@ -187,20 +193,39 @@ def main():
             elif text.startswith(b"E "):
                 v = int(text[2:])
                 new, s = v & 31, (v >> 5) & 1
-                if s and new in NAME and (new, s) != (leds, snd) and phase in ("watch", "again", "answer"):
+                if "trace" in opt:
+                    log("  event: LEDs %s tone %d" % (format(v & 31, "05b"), (v >> 5) & 1))
+                if pixels:
+                    # the red LED's pin carries the pixels' data: red is a tone
+                    # that starts (or goes on) with no other LED lit
+                    new &= 30
+                    # (but not the moment after another color's tone, before that tone is seen to stop)
+                    if s and new == 0 and not (snd == 1 and leds not in (0, 1)):
+                        new = 1
+                if pixels and phase == "answer" and new in NAME and new != leds:
+                    echo = True              # (with the echo tone, a heard color has its tone too)
+                elif pixels and phase == "answer":
+                    echo = False
+                else:
+                    echo = new in NAME and new != leds and not s and phase == "answer"
+                if pixels and (phase == "answer" and not echo or phase == "watch" and now() - t_mark < 0.4):
+                    pass                     # the echo tone of an answer: not a color being shown
+                elif not echo and s and new in NAME and (new, s) != (leds, snd) and phase in ("watch", "again", "answer"):
                     # a color of the sequence (with its tone)
                     if phase == "answer":
                         problems.append("a color shown while answering")
                     shown.append(new); last_show = now()
-                elif new in NAME and new != leds and not s and phase == "answer":
+                elif echo:
                     # the LED of a color that was heard
                     echoes += 1
                     log("heard  %s (%d of %d)" % (NAME[new], echoes, len(prev_seq)))
+                    if echoes < len(prev_seq):
+                        say(prev_seq[echoes:echoes + 1])
                     if echoes == len(prev_seq):
                         done_rounds += 1
                         log("round %d done" % done_rounds)
                         phase = "watch"; t_mark = now(); shown = []; retries = 0
-                elif new == 31 and s:
+                elif (new == 31 or (pixels and new == 30)) and s:
                     if phase == "wrong":
                         log("buzz   all five LEDs and the tone: game over, as it should be")
                         phase = "lost"; t_mark = now()

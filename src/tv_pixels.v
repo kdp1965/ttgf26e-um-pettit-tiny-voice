@@ -1,34 +1,53 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// tv_pixels: the five LEDs as a chain of five WS2812 pixels, each in a color
-// of its own.
+// tv_pixels: a chain of WS2812 pixels on one pin.  Three ways of using it,
+// chosen by the flash header and the game mode pin:
 //
-// Pixel n is LED n, and is dark when its LED is off.  Its color comes from
-// the flash header: per pixel, two bits for each of red, green and blue (0
-// off, 1 a quarter, 2 half, 3 all), of that color's level, which is a byte
-// in the header too.  So the brightness, the balance between the three (a
-// pixel's colors are not equally bright for the same number) and the colors
-// all come with the weights.  With the color words the pixels are red,
-// green, blue, yellow and white.  The whole chain is sent again every
-// frame (20 ms): 5 pixels of 24 bits, green byte first, most significant bit
-// first, and then the line stays low until the next frame, which is the
-// chain's reset.
+//   Five pixels (`seven` low).  Pixel n is LED n, dark when the LED is off,
+//   in the color the header gives that LED: per LED two bits for each of
+//   red, green and blue (0 off, 1 a quarter, 2 half, 3 all) of that color's
+//   level, a byte in the header too.
+//
+//   Seven pixels, in the game.  The pixels go round three sides of a board,
+//   so the four corners are pixels 0, 2, 4 and 6: those show the game's
+//   four LEDs (0, 3, 2, 4: red, yellow, blue and white with the color
+//   words), in the same colors as above.  Pixel 3 shows LED 1.  Pixels 1
+//   and 5 are lit, in LED 0's color, only when all five LEDs are: so that
+//   at the end of a game the whole chain blinks.
+//
+//   Seven pixels, not in the game: painting.  Every accepted word that has
+//   a color in the flash (red, green and blue, a byte each) puts that color
+//   on the next pixel, the first to the seventh and then the first again.
+//   A word whose action is "show no LEDs" ("off") makes them all dark and
+//   starts again at the first.
+//
+// The whole chain is sent again every frame (20 ms): 24 bits a pixel, green
+// byte first, most significant bit first, and then the line stays low until
+// the next frame, which is the chain's reset.
 //
 // A bit is 20 clocks (1.22 us at 16.384 MHz): high for 5 clocks (305 ns) for
 // a 0 and for 13 clocks (793 ns) for a 1.
 `default_nettype none
 
 module tv_pixels (
-    input  wire       clk,
-    input  wire       rst_n,         // synchronous, active low
-    input  wire       en,            // the pixels are in use
-    input  wire       frame_tick,    // one clock every 20 ms
-    input  wire [4:0] leds,
-    input  wire [7:0] lvl_r,         // the levels of red, green and blue
-    input  wire [7:0] lvl_g,
-    input  wire [7:0] lvl_b,
-    input  wire [29:0] pal,          // six bits per pixel: [1:0] red, [3:2] green, [5:4] blue
-    output reg        dout           // to the first pixel's data input
+    input  wire        clk,
+    input  wire        rst_n,         // synchronous, active low
+    input  wire        en,            // the pixels are in use
+    input  wire        frame_tick,    // one clock every 20 ms
+    input  wire        seven,         // seven pixels (else five)
+    input  wire        game_mode,
+    input  wire [4:0]  leds,
+    input  wire [7:0]  lvl_r,         // the levels of red, green and blue
+    input  wire [7:0]  lvl_g,
+    input  wire [7:0]  lvl_b,
+    input  wire [29:0] pal,           // six bits per LED: [1:0] red, [3:2] green, [5:4] blue
+
+    // Painting (seven pixels, not in game mode)
+    input  wire        paint,         // one clock: the next pixel takes this color
+    input  wire [23:0] paint_rgb,     // {red, green, blue}
+    input  wire        clear,         // one clock: all dark, and start again at the first pixel
+
+    output reg         dout           // to the first pixel's data input
 );
 
   // ---------------------------------------------------------------------
@@ -39,7 +58,25 @@ module tv_pixels (
   localparam [4:0] T_ONE  = 5'd13;    // high time of a 1
 
   // ---------------------------------------------------------------------
-  // Registers
+  // The painted pixels
+  // ---------------------------------------------------------------------
+  reg  [23:0] px [0:6];               // {red, green, blue} of each
+  reg  [2:0]  ptr;                    // the pixel the next color goes to
+
+  integer i;
+
+  always @(posedge clk) begin
+    if (!rst_n || clear) begin
+      for (i = 0; i < 7; i = i + 1) px[i] <= 24'd0;
+      ptr <= 3'd0;
+    end else if (paint) begin
+      px[ptr] <= paint_rgb;
+      ptr     <= (ptr == 3'd6) ? 3'd0 : ptr + 3'd1;
+    end
+  end
+
+  // ---------------------------------------------------------------------
+  // Registers of the sender
   // ---------------------------------------------------------------------
   reg         run;                    // the chain is being sent
   reg  [4:0]  snap;                   // the LEDs as they were at the frame's start
@@ -52,17 +89,47 @@ module tv_pixels (
   // The bit in hand
   // ---------------------------------------------------------------------
 
-  // The pixel's six bits, and of those the two of the byte in hand
-  wire [5:0]  color   = (pix == 3'd0) ? pal[5:0]   : (pix == 3'd1) ? pal[11:6]  :
-                        (pix == 3'd2) ? pal[17:12] : (pix == 3'd3) ? pal[23:18] : pal[29:24];
+  // Which LED the pixel shows.  Five pixels: pixel n is LED n.  Seven, in
+  // the game: the corners (0, 2, 4, 6) are LEDs 0, 3, 2, 4 (red, yellow,
+  // blue, white with the color words) and pixel 3 is LED 1; 1 and 5 are
+  // lit with all five LEDs, in LED 0's color.
+  reg  [2:0]  led;                    // 6: all of them
+
+  always @* begin
+    if (!seven) led = pix;
+    else
+      case (pix)
+        3'd0:    led = 3'd0;
+        3'd2:    led = 3'd3;
+        3'd3:    led = 3'd1;
+        3'd4:    led = 3'd2;
+        3'd6:    led = 3'd4;
+        default: led = 3'd6;
+      endcase
+  end
+
+  wire        lit     = (led == 3'd6) ? (&snap) : snap[led];
+
+  // The LED's six bits, and of those the two of the byte in hand
+  wire [5:0]  color   = (led == 3'd0 || led == 3'd6) ? pal[5:0] : (led == 3'd1) ? pal[11:6] :
+                        (led == 3'd2) ? pal[17:12] : (led == 3'd3) ? pal[23:18] : pal[29:24];
   wire [1:0]  part    = (byten == 2'd0) ? color[3:2] : (byten == 2'd1) ? color[1:0] : color[5:4];
 
   // The byte: none, a quarter, half or all of the color's level
   wire [7:0]  level   = (byten == 2'd0) ? lvl_g : (byten == 2'd1) ? lvl_r : lvl_b;
-  wire [7:0]  value   = (part == 2'd0) ? 8'd0                :
+  wire [7:0]  value   = !lit           ? 8'd0                :
+                        (part == 2'd0) ? 8'd0                :
                         (part == 2'd1) ? {2'b00, level[7:2]} :
                         (part == 2'd2) ? {1'b0,  level[7:1]} : level;
-  wire        one     = snap[pix] && value[3'd7 - bitn];
+
+  // Or, painting: the pixel's own color
+  wire [23:0] own     = px[pix];
+  wire [7:0]  painted = (byten == 2'd0) ? own[15:8] : (byten == 2'd1) ? own[23:16] : own[7:0];
+
+  wire        painting = seven && !game_mode;
+  wire [7:0]  byte_v   = painting ? painted : value;
+  wire        one      = byte_v[3'd7 - bitn];
+  wire [2:0]  last_pix = seven ? 3'd6 : 3'd4;
 
   always @(posedge clk) begin
     if (!rst_n || !en) begin
@@ -90,7 +157,7 @@ module tv_pixels (
           if (byten != 2'd2) byten <= byten + 2'd1;
           else begin
             byten <= 2'd0;
-            if (pix == 3'd4) run <= 1'b0;
+            if (pix == last_pix) run <= 1'b0;
             else pix <= pix + 3'd1;
           end
         end

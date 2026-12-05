@@ -33,7 +33,10 @@
 //   bit 1        uo_out[2] is the data line of five WS2812 pixels that show
 //                the five LEDs, each in a color of its own (header bytes
 //                5 to 7 say how bright red, green and blue are, 8 to 12 the
-//                color of each pixel)
+//                color of each pixel).  With bit 0 of header byte 15 there
+//                are seven pixels: in the game its four colors are on pixels
+//                0, 2, 4 and 6; otherwise every color word said paints the
+//                next pixel in its color (tv_pixels.v)
 //   bit 2        the debug stream is on uo_out[3], so that uo_out[7] keeps
 //                the strobe or the tone
 //   bit 3        in the game, a color the player says right sounds its tone
@@ -155,6 +158,9 @@ module tt_um_pettit_tiny_voice (
   wire [7:0]  lvl_b;
   wire [29:0] pal;
   wire [5:0]  agc;
+  wire        seven;
+  wire        paint;
+  wire [23:0] paint_rgb;
   wire        lbl_start;
   wire        lbl_valid;
   wire [7:0]  lbl_data;
@@ -255,6 +261,9 @@ module tt_um_pettit_tiny_voice (
       .lvl_b     (lvl_b),
       .pal       (pal),
       .agc       (agc),
+      .seven     (seven),
+      .paint     (paint),
+      .paint_rgb (paint_rgb),
       .ramtest   (rt_ask),
       .lbl_start (lbl_start),
       .lbl_valid (lbl_valid),
@@ -376,12 +385,19 @@ module tt_um_pettit_tiny_voice (
       .sda       (i2c_sda)
   );
 
-  // The pixels show the LEDs whatever uo_out[6:2] is showing
+  // The pixels show the LEDs whatever uo_out[6:2] is showing; or, seven of
+  // them and not in the game, the colors of the words as they are said.
+  // A word that shows no LEDs ("off") wipes those.
   tv_pixels pixels (
       .clk       (clk),
       .rst_n     (rst_c),
       .en        (cfg_pixels),
       .frame_tick(frame_tick),
+      .seven     (seven),
+      .game_mode (game_mode),
+      .paint     (paint),
+      .paint_rgb (paint_rgb),
+      .clear     (act_valid && act_op == 2'd2 && act_mask == 5'd0),
       .leds      (game_mode ? game_leds : leds),
       .lvl_r     (lvl_r),
       .lvl_g     (lvl_g),

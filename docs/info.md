@@ -247,7 +247,8 @@ sequence back. Each round the sequence is one color longer, up to 99.
   amplifier (red 310 Hz, blue 209 Hz, yellow 252 Hz, white 415 Hz).
 - The same color can come twice in a row.
 - After the sequence there is 0.6 s of silence; then say the colors. The LED of each color
-  that was heard flashes. **Wait for the flash before saying the next color**: a word the
+  that was heard flashes for 0.3 s, and the next sequence starts a second after the last
+  one. **Wait for the flash before saying the next color**: a word the
   chip did not hear costs nothing and can be said again, but if it misses one and hears the
   next, that next one is the wrong color.
 - A wrong color ends the game: a 110 Hz buzz with all five LEDs blinking, then the number of
@@ -269,7 +270,7 @@ in its high half, so an erased flash or an older image changes nothing.
 | 0 | `uio[6]` and `uio[7]` become I2C SCL and SDA (open drain, 100 kHz) to an HT16K33 with four 14-segment characters at address 70h, such as Adafruit's alphanumeric backpack |
 | 1 | `uo_out[2]` becomes the data line of five WS2812 pixels |
 | 2 | the debug stream moves to `uo_out[3]`, so `uo_out[7]` keeps the strobe or the game's tone |
-| 3 | in the game, a color the player says right sounds its tone for 0.2 s, as the game with buttons does (off, the chip is silent while it listens, so the microphone never hears the buzzer over the next word) |
+| 3 | in the game, a color the player says right sounds its tone for 0.3 s, as the game with buttons does (off, the chip is silent while it listens, so the microphone never hears the buzzer over the next word) |
 
 **Do not set bit 0 with the standard QSPI PMOD.** Its two RAM chips are selected by
 `uio[6]` and `uio[7]`, and they disturb the flash when those pins move.
@@ -286,6 +287,20 @@ red, green and blue, which sets the brightness and corrects the balance between 
 `tv/hw.py` takes one brightness and a percentage per color:
 `flash_image(layers, config=3, brightness=40, balance=(100, 60, 80))`. WS2812 pixels on 5 V
 need a level shifter on the data line; from 3.3 V they do not.
+
+**Seven pixels** (header byte 15, bit 0) are for a board with the pixels round three of its
+sides, the four corners being pixels 0, 2, 4 and 6:
+
+- *In the game* the four colors are on the corners: red on pixel 0, yellow on 2, blue on 4,
+  white on 6, and the waiting light runs round them in that order.
+  At the end of a game all seven blink (the three
+  that are not corners in red) with the buzz.
+- *Otherwise the words paint.* Every accepted word that has a color puts that color on the
+  next pixel: the first word on pixel 0, the next on pixel 1, and after the seventh the
+  first again. The same color can be used as often as you like. "Off" (any word whose
+  action is to show no LEDs) makes all seven dark and starts again at pixel 0. The colors
+  are in the flash, three bytes a word at FE80h, so a new word set brings its own:
+  `flash_image(layers, seven=True, colours=[...])`.
 
 ### Automatic gain (flash header byte 13)
 

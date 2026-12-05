@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""live.py [--port=/dev/cu.usbmodem...] [--gain=1.0] [--chipgain=0] [--leds] [--game] [--bank=0] [--file=CLIP.raw] [--noreset]
+"""live.py [--port=/dev/cu.usbmodem...] [--gain=1.0] [--chipgain=0] [--leds] [--game] [--nobeep] [--bank=0] [--file=CLIP.raw] [--noreset]
 
 Say words to Tiny Voice on the FPGA breakout.  This computer's microphone is
 captured at 16 kHz and streamed over the board's USB serial port; the board's
@@ -15,6 +15,8 @@ design accepts is printed.  Ctrl-C stops.
 --game       the memory game (ui_in[4]): say "on", watch the colors, say them
              back; "off" stops.  The game's tones are played on this computer,
              since the demo board has no buzzer on uo_out[7].
+--nobeep     in the game, do not play the tones on this computer (a buzzer on
+             uo_out[7] does it)
 --bank=N     which 64 KB of the flash holds the weights (ui_in[7:6])
 --file=F     stream a file of 16-bit little-endian 16 kHz samples instead of
              the microphone (a test of the path)
@@ -304,7 +306,7 @@ def main():
                         what = "LEDs %s (the score, in binary: %d)" % (", ".join(names), new)
                     else:
                         what = None
-                    if sounding and new != leds:
+                    if sounding and new != leds and "nobeep" not in opt:
                         beep(new)
                     if what:
                         print("\r%s  %-50s" % (stamp, what), flush=True)

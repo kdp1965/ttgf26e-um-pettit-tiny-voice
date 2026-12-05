@@ -22,7 +22,8 @@
 // the best one), and one byte per class saying what accepting that class
 // does to the LEDs, read when a word is accepted.  After that byte the
 // word's label (16 bytes at FF00h + 16 * class: what a display shows for it)
-// is read and passed on.  So the word set, the threshold, what the LEDs do
+// and its color for the pixels (4 bytes at FE80h + 4 * class) are read and
+// passed on.  So the word set, the threshold, what the LEDs do
 // and what the display says all come with the weights; nothing here knows
 // the words.
 //
@@ -72,6 +73,9 @@ module tv_engine (
     output reg  [7:0]  lvl_g,         // (header bytes 5, 6, 7)
     output reg  [7:0]  lvl_b,
     output wire [5:0]  agc,           // the front end's automatic gain (header byte 13)
+    output reg         seven,         // seven pixels, not five (header byte 15, bit 0)
+    output reg         paint,         // one clock: the accepted word has a color for the pixels ...
+    output reg  [23:0] paint_rgb,     // ... which is this: {red, green, blue}
     output reg         ramtest,       // one clock: the header asks for the RAM test mode
                                       // (byte 14 is 5Ah)
     output reg  [29:0] pal,           // the color of each of the five pixels, six bits each:
@@ -119,6 +123,8 @@ module tv_engine (
   localparam S_LBLB   = 5'd17;   // the label's 16 bytes
   localparam S_THR    = 5'd18;   // start the flash read at the best word's own threshold
   localparam S_THRB   = 5'd19;   // its three bytes
+  localparam S_COL    = 5'd20;   // start the flash read at the accepted class's color
+  localparam S_COLB   = 5'd21;   // its four bytes
 
   // ---------------------------------------------------------------------
   // Registers
@@ -267,6 +273,7 @@ module tv_engine (
     lbl_start <= 1'b0;
     lbl_valid <= 1'b0;
     ramtest   <= 1'b0;
+    paint     <= 1'b0;
 
     // The pair registered in the last clock is added now
     if (mac) acc <= acc + {{7{prod[16]}}, prod};
@@ -284,6 +291,7 @@ module tv_engine (
       cfg_ok <= 1'b0;
       agc_r  <= 6'd0;
       fast   <= 1'b0;
+      seven  <= 1'b0;
       for (i = 0; i < 8; i = i + 1) wp[i] <= 2'd0;
       for (i = 0; i < 16; i = i + 1) score[i] <= 24'sd0;
     end else begin
@@ -310,7 +318,7 @@ module tv_engine (
 
         // Before the last layer: the threshold, the number of classes, the
         // configuration, the pixels' levels and colors, the automatic gain
-        // and the RAM test mode (header bytes 0 to 14)
+        // the RAM test mode and the number of pixels (header bytes 0 to 15)
         S_HDR: begin
           f_start <= 1'b1;
           f_addr  <= 24'd0;
@@ -344,10 +352,11 @@ module tv_engine (
               agc_r <= f_data[5:0];
               fast  <= f_data[6] & cfg_ok;
             end
+            4'd14: ramtest <= (f_data == 8'h5A) & cfg_ok;
             default: begin
-              ramtest <= (f_data == 8'h5A) & cfg_ok;
-              f_stop  <= 1'b1;
-              st      <= S_START;
+              seven  <= f_data[0] & cfg_ok;
+              f_stop <= 1'b1;
+              st     <= S_START;
             end
           endcase
         end
@@ -533,10 +542,34 @@ module tv_engine (
           lbl_data  <= f_data;
           lc        <= lc + 4'd1;
           if (lc == 4'd15) begin
-            decided <= 1'b1;
-            f_stop  <= 1'b1;
-            st      <= S_IDLE;
+            f_stop <= 1'b1;
+            st     <= S_COL;
           end
+        end
+
+        // The word's color for the pixels: red, green, blue and a fourth
+        // byte, at FE80h + 4 * class.  The fourth is 01h if the word has a
+        // color; anything else (an erased flash) and it has none.
+        S_COL: begin
+          f_start <= 1'b1;
+          f_addr  <= {8'h00, 8'hFE, 2'b10, lastk, 2'b00};
+          lc      <= 4'd0;
+          st      <= S_COLB;
+        end
+
+        S_COLB: if (f_valid) begin
+          lc <= lc + 4'd1;
+          case (lc[1:0])
+            2'd0: paint_rgb[23:16] <= f_data;
+            2'd1: paint_rgb[15:8]  <= f_data;
+            2'd2: paint_rgb[7:0]   <= f_data;
+            default: begin
+              paint   <= (f_data == 8'h01);
+              decided <= 1'b1;
+              f_stop  <= 1'b1;
+              st      <= S_IDLE;
+            end
+          endcase
         end
 
         default: st <= S_IDLE;

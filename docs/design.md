@@ -208,7 +208,8 @@ sequence back. Each round the sequence is one color longer, up to 99.
   amplifier (red 310 Hz, blue 209 Hz, yellow 252 Hz, white 415 Hz).
 - The same color can come twice in a row.
 - After the sequence there is 0.6 s of silence; then say the colors. The LED of each color
-  that was heard flashes. **Wait for the flash before saying the next color**: a word the
+  that was heard flashes for 0.3 s, and the next sequence starts a second after the last
+  one. **Wait for the flash before saying the next color**: a word the
   chip did not hear costs nothing and can be said again, but if it misses one and hears the
   next, that next one is the wrong color.
 - A wrong color ends the game: a 110 Hz buzz with all five LEDs blinking, then the number of
@@ -238,7 +239,7 @@ in its high half, so an erased flash or an older image changes nothing.
 | 0 | `uio[6]` and `uio[7]` become I2C SCL and SDA (open drain, 100 kHz) to an HT16K33 with four 14-segment characters at address 70h, such as Adafruit's alphanumeric backpack |
 | 1 | `uo_out[2]` becomes the data line of five WS2812 pixels |
 | 2 | the debug stream moves to `uo_out[3]`, so `uo_out[7]` keeps the strobe or the game's tone |
-| 3 | in the game, a color the player says right sounds its tone for 0.2 s, as the game with buttons does (off, the chip is silent while it listens, so the microphone never hears the buzzer over the next word) |
+| 3 | in the game, a color the player says right sounds its tone for 0.3 s, as the game with buttons does (off, the chip is silent while it listens, so the microphone never hears the buzzer over the next word) |
 
 **Do not set bit 0 with the standard QSPI PMOD.** Its two RAM chips are selected by
 `uio[6]` and `uio[7]`, and they disturb the flash when those pins move.
@@ -255,6 +256,20 @@ red, green and blue, which sets the brightness and corrects the balance between 
 `tv/hw.py` takes one brightness and a percentage per color:
 `flash_image(layers, config=3, brightness=40, balance=(100, 60, 80))`. WS2812 pixels on 5 V
 need a level shifter on the data line; from 3.3 V they do not.
+
+**Seven pixels** (header byte 15, bit 0) are for a board with the pixels round three of its
+sides, the four corners being pixels 0, 2, 4 and 6:
+
+- *In the game* the four colors are on the corners: red on pixel 0, yellow on 2, blue on 4,
+  white on 6, and the waiting light runs round them in that order.
+  At the end of a game all seven blink (the three
+  that are not corners in red) with the buzz.
+- *Otherwise the words paint.* Every accepted word that has a color puts that color on the
+  next pixel: the first word on pixel 0, the next on pixel 1, and after the seventh the
+  first again. The same color can be used as often as you like. "Off" (any word whose
+  action is to show no LEDs) makes all seven dark and starts again at pixel 0. The colors
+  are in the flash, three bytes a word at FE80h, so a new word set brings its own:
+  `flash_image(layers, seven=True, colours=[...])`.
 
 The display's I2C side only writes and never looks at the acknowledge bit. Every frame it
 sends one of four transactions in turn (oscillator on, display on, brightness, the four
@@ -401,7 +416,7 @@ The network's 880 bytes and the filter state's 144 fill the RAM exactly.
 | 8 .. 12 | the color of each of the five pixels: bits 1..0 red, 3..2 green, 5..4 blue, each 0 off, 1 a quarter, 2 half, 3 all of that color's level |
 | 13 | the automatic gain: bit 0 on (the gain pins are then ignored), bits 3..1 the most gain it may use as a power of two (6 is x64), bits 5..4 how long the quiet must last before a step up (0: 2 s, 1: 1 s, 2: 4 s, 3: 0.5 s); bit 6: a decision every 80 ms; needs `Ah` in byte 4's high half |
 | 14 | 5Ah: the chip is a RAM tester from 160 ms after reset until the next reset |
-| 15 | zero |
+| 15 | bit 0: seven pixels, not five (the game's colors on pixels 0, 2, 4, 6; otherwise the words paint the pixels one after the other) |
 | 16 .. 31 | per class, what accepting it does to the LEDs: bits 4..0 a mask, bits 6..5 the operation (0 turn those on, 1 turn those off, 2 show exactly those, 3 toggle those) |
 | 32 .. 3231 | layer 1 |
 | 3232 .. 15647 | layer 2 |
@@ -409,14 +424,15 @@ The network's 880 bytes and the filter state's 144 fill the RAM exactly.
 | 28064 .. 40479 | layer 4 |
 | 40480 .. 52895 | layer 5 |
 | 52896 .. 53489 | the linear layer (for 9 classes) |
+| FE80h .. FEBFh | per class 4 bytes: the word's color for the pixels, red, green, blue as they are to be sent, and 01h if it has one |
 | FEC0h .. FEFFh | per class 4 bytes: a threshold of that word's own, 3 bytes low first; with FFh as the third byte the word has none and the header's threshold is used |
 | FF00h .. FFFFh | per class 16 bytes: the word as eight 14-segment characters for the display, two bytes each, low first (bit 15 set: blank) |
 
 Within a layer, for each output: the bias (2 bytes, low first), then for each kernel tap,
 oldest column first, the weight of every input channel.
 
-The chip reads bytes 0 to 14 every time the linear layer is about to run, and one of bytes 16
-to 31 and that class's label when a word is accepted. Nothing in the logic knows which words the weights stand for,
+The chip reads bytes 0 to 15 every time the linear layer is about to run, and one of bytes 16
+to 31 and that class's label and color when a word is accepted. Nothing in the logic knows which words the weights stand for,
 so a different word set, threshold or LED behaviour is a different flash image. What is fixed
 in the silicon is the shape of the network and the front end.
 

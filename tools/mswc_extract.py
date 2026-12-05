@@ -7,14 +7,18 @@ and up to CAP clips each of words that sound like them and of common words,
 for the "unknown" class.  Nothing but the kept clips is written to disk."""
 import sys, os, tarfile
 
-KEYWORDS = ["red", "green", "blue", "yellow", "white", "off"]   # "on" is too short for the corpus
+KEYWORDS = ["red", "green", "blue", "yellow", "white", "off",    # "on" is too short for the corpus
+            "pink", "purple", "orange"]                         # the second word set
 SOUND_ALIKE = """read bread head said bed dead fed led wed rest ready
     clean queen screen been grain green grin greet agree three
     blew glue true through you two blood black blow bloom
     hello fellow follow yell mellow jello yes
     right write light night wait why wife quite wide while wine wipe wise
     often office offer of awful cough soft
-    one and own under upon only once want wand done gone dawn john""".split()
+    one and own under upon only once want wand done gone dawn john
+    think thing drink link pick king bank thank big pig
+    people person purpose paper perfect apple couple purse
+    range strange change arrange origin foreign morning around army or""".split()
 COMMON = """that with have this from they would there their what about which when
     make like time just know take people into year your good some could them
     other than then look come over think also back after work first well even
@@ -25,6 +29,10 @@ CAP = 1500
 out = sys.argv[1]
 keep = {w: None for w in KEYWORDS}
 keep.update({w: CAP for w in SOUND_ALIKE + COMMON if w not in keep})
+# a later run for more words: what is there already is left alone
+have = set(os.listdir(out)) if os.path.isdir(out) else set()
+keep = {w: c for w, c in keep.items() if w not in have}
+print("keeping", " ".join(sorted(keep)), flush=True)
 count = {}
 seen = 0
 with tarfile.open(fileobj=sys.stdin.buffer, mode="r|gz") as tar:

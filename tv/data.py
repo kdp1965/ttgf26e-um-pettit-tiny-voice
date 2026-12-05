@@ -22,8 +22,15 @@ from . import frontend
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 DATA = os.path.join(ROOT, "data")
-CACHE = os.path.join(DATA, "cache")
+# The word set: the environment variable TV_SET chooses another than the first
+# (the color words), with its own caches.  "colors12": three more colors.
+SET = os.environ.get("TV_SET", "")
+CACHE = os.path.join(DATA, "cache" + ("_" + SET if SET else ""))
 CLASSES = ["silence", "unknown", "red", "green", "blue", "yellow", "white", "on", "off"]
+if SET == "colors12":
+    CLASSES += ["pink", "purple", "orange"]
+elif SET:
+    raise SystemExit("unknown word set: " + SET)
 N = 16000
 SC_UNKNOWN_CAP = 1200       # clips per unknown word and split kept from Speech Commands
 MSWC_UNKNOWN_CAP = 400      # the same for the spoken words corpus (150 words)

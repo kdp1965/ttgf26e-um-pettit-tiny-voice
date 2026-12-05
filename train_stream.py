@@ -63,10 +63,10 @@ sets = {n: load(n) for n in ("dev_noisy", "dev_clean", "test_noisy", "test_clean
 ncls = len(data.CLASSES)
 freq = np.bincount(ltr[ltr >= 0], minlength=ncls).astype(np.float64)
 cw_t = torch.tensor((freq.mean() / freq) ** 0.5, dtype=torch.float32, device=dev)
-net = model.FloatNet(args.arch).to(dev)
+net = model.FloatNet(args.arch, n_out=ncls).to(dev)
 quant = False
 print("%s: %d weights, %d windows, %d columns each (one per %d ms), labelled columns per class %s" % (
-    args.arch, model.Net(args.arch).n_weights(), len(xtr), NCOL, STEP * 20, freq.astype(int).tolist()))
+    args.arch, model.Net(args.arch, n_out=ncls).n_weights(), len(xtr), NCOL, STEP * 20, freq.astype(int).tolist()))
 X = torch.tensor(xtr, device=dev)                 # uint8: converted per batch
 L = torch.tensor(ltr, device=dev)
 
@@ -173,7 +173,7 @@ def rates(ev, y, start):
 
 run(args.epochs, args.lr, "float")
 net.eval()
-net = net.fold_into(model.Net(args.arch).to(dev))
+net = net.fold_into(model.Net(args.arch, n_out=ncls).to(dev))
 net.quant = quant = True
 run(args.qat, args.lr / 10, "int  ")
 
