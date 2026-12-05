@@ -12,3 +12,5 @@ test/samples.hex
 test/flash.hex
 !test/ci/*
 test/flash.bin
+fpga/build/
+host/build/
