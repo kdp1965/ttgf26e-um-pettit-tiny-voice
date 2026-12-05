@@ -28,7 +28,8 @@ here = os.path.dirname(os.path.abspath(__file__))
 import numpy as np
 from mpremote.transport_serial import SerialTransport
 
-CLASSES = ["silence", "unknown", "red", "green", "blue", "yellow", "white", "on", "off"]
+CLASSES = ["silence", "unknown", "red", "green", "blue", "yellow", "white", "on", "off",
+           "pink", "purple", "orange", "start", "stop"]          # (the last five: the second word set)
 BLOCK = 1024                         # samples per block: 64 ms
 
 BOARD = r'''

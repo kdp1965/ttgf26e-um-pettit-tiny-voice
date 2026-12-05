@@ -113,7 +113,7 @@ then the weights (`python -m tv.hw runs/<name>/weights.npz` writes `test/flash.b
 | 8..12 | the color of each of the five pixels: bits 1..0 red, 3..2 green, 5..4 blue, each 0 off, 1 a quarter, 2 half, 3 all of that color's level |
 | 13 | the automatic gain: bit 0 on (the gain pins are then ignored), bits 3..1 the most gain it may use as a power of two (6 is x64), bits 5..4 how long the quiet must last before a step up (0: 2 s, 1: 1 s, 2: 4 s, 3: 0.5 s); bit 6: a decision every 80 ms; needs `Ah` in byte 4's high half |
 | 14 | 5Ah: the chip is a RAM tester from 160 ms after reset until the next reset (`src/tv_ramtest.v`) |
-| 15 | bit 0: seven pixels, not five (the game's colors on pixels 0, 2, 4, 6; otherwise the words paint the pixels one after the other) |
+| 15 | bit 0: seven pixels, not five (the game's colors on pixels 0, 2, 4, 6; otherwise the words paint the pixels one after the other); bit 1: outside the game, a 0.2 s tone on `uo_out[7]` for every accepted word, a pitch per class |
 | FE80h..FEBFh | per class 4 bytes: the word's color for the pixels, red, green, blue as they are to be sent, and 01h if it has one |
 | FEC0h..FEFFh | per class 4 bytes: a threshold of that word's own, 3 bytes low first; with FFh as the third byte the word has none and the header's threshold is used |
 | FF00h..FFFFh | per class 16 bytes: the word as eight 14-segment characters for the display, two bytes each, low first (bit 15 set: blank) |

@@ -4,7 +4,7 @@
 #   python check.py ../runs/<name>/weights.npz [frames]
 #                 a new case from the training data, checked against tv/hw.py;
 #                 SAVE_CI=1 stores it in ci/
-SRC = ../src/tt_um_pettit_tiny_voice.v ../src/tv_frontend.v ../src/tv_flash.v ../src/tv_engine.v ../src/tv_ram.v ../src/tv_game.v ../src/tv_debug.v ../src/tv_display.v ../src/tv_pixels.v ../src/tv_bist.v ../src/tv_ramtest.v
+SRC = ../src/tt_um_pettit_tiny_voice.v ../src/tv_frontend.v ../src/tv_flash.v ../src/tv_engine.v ../src/tv_ram.v ../src/tv_game.v ../src/tv_debug.v ../src/tv_display.v ../src/tv_pixels.v ../src/tv_bist.v ../src/tv_ramtest.v ../src/tv_beep.v
 all:
 	cp ci/samples.hex ci/flash.hex .
 	iverilog -g2012 -o sim.vvp -I ../src -DTV_BEHAVIORAL_RAM -Ptb.NS=`cat ci/ns.txt` $(SRC) tb.v
@@ -74,3 +74,9 @@ else
 endif
 	vvp -n rt.vvp `cat ci/plus.txt` +ramtest=1 | grep "RAM test mode"
 .PHONY: ramtest
+
+# The tone per accepted word alone
+beep:
+	iverilog -g2012 -o beep.vvp ../src/tv_beep.v tb_beep.v
+	vvp -n beep.vvp | tail -3
+.PHONY: beep

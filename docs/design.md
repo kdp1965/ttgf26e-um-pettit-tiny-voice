@@ -322,6 +322,14 @@ So at the same number of false accepts, five points more words are heard; the we
 used with `--perword`, and can be tuned again once there are recordings from the real
 microphone.
 
+### A tone for every word (header byte 15, bit 1)
+
+Outside the game `uo_out[7]` changes level once per accepted word, which is a strobe for
+logic but a click through an amplifier. With this bit the pin sounds a tone for 0.2 s for
+every accepted word instead, and each class has its own pitch (421 Hz for the first word,
+class 2, rising to 640 Hz for class 15), so the words can be told apart by ear. In the game
+the pin carries the game's tones as before.
+
 ### A decision every 80 ms (flash header byte 13, bit 6)
 
 The last convolution layer normally runs for every second column of its input, which gives
@@ -416,7 +424,7 @@ The network's 880 bytes and the filter state's 144 fill the RAM exactly.
 | 8 .. 12 | the color of each of the five pixels: bits 1..0 red, 3..2 green, 5..4 blue, each 0 off, 1 a quarter, 2 half, 3 all of that color's level |
 | 13 | the automatic gain: bit 0 on (the gain pins are then ignored), bits 3..1 the most gain it may use as a power of two (6 is x64), bits 5..4 how long the quiet must last before a step up (0: 2 s, 1: 1 s, 2: 4 s, 3: 0.5 s); bit 6: a decision every 80 ms; needs `Ah` in byte 4's high half |
 | 14 | 5Ah: the chip is a RAM tester from 160 ms after reset until the next reset |
-| 15 | bit 0: seven pixels, not five (the game's colors on pixels 0, 2, 4, 6; otherwise the words paint the pixels one after the other) |
+| 15 | bit 0: seven pixels, not five (the game's colors on pixels 0, 2, 4, 6; otherwise the words paint the pixels one after the other); bit 1: outside the game, a 0.2 s tone on `uo_out[7]` for every accepted word, a pitch per class |
 | 16 .. 31 | per class, what accepting it does to the LEDs: bits 4..0 a mask, bits 6..5 the operation (0 turn those on, 1 turn those off, 2 show exactly those, 3 toggle those) |
 | 32 .. 3231 | layer 1 |
 | 3232 .. 15647 | layer 2 |
@@ -548,7 +556,7 @@ The three additions were checked on the FPGA as well:
 
 `make -C test game` runs the game alone against a player in the testbench (96,302 checks),
 `make -C test display` the display against a model of the HT16K33, `make -C test bist` the
-RAM's self-test against a RAM with injected faults, and `make -C test ramtest` the RAM test
+RAM's self-test against a RAM with injected faults, `make -C test beep` the tone per word, and `make -C test ramtest` the RAM test
 mode on the whole design, writing and reading all 1024 bytes through the pins.
 
 **At gate level** (`make -C test gl`): the hardened netlist with the SRAM macro's own model,

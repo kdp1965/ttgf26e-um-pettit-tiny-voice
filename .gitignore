@@ -32,3 +32,4 @@ test/rt.vvp
 test/rt_net/
 test/ramtest.txt
 test/rt_gl.log
+test/beep.vvp

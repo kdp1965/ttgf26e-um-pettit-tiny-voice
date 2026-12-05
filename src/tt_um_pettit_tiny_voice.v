@@ -63,6 +63,7 @@
 //   tv_ram        1 KB shared by the front end and the engine
 //   tv_bist       the test of that RAM, run after every reset
 //   tv_ramtest    the RAM on the pins, when the flash asks for that
+//   tv_beep       a tone for every accepted word, when the flash asks for that
 //   tv_game       the memory game played by voice (ui_in[4])
 //   tv_debug      band levels and scores as a serial stream (ui_in[5])
 //   tv_display    the word or the scores on an I2C display
@@ -159,6 +160,8 @@ module tt_um_pettit_tiny_voice (
   wire [29:0] pal;
   wire [5:0]  agc;
   wire        seven;
+  wire        beep;
+  wire        beep_tone;
   wire        paint;
   wire [23:0] paint_rgb;
   wire        lbl_start;
@@ -262,6 +265,7 @@ module tt_um_pettit_tiny_voice (
       .pal       (pal),
       .agc       (agc),
       .seven     (seven),
+      .beep      (beep),
       .paint     (paint),
       .paint_rgb (paint_rgb),
       .ramtest   (rt_ask),
@@ -291,6 +295,22 @@ module tt_um_pettit_tiny_voice (
       .din  ({uio_in[5], uio_in[4], uio_in[2], uio_in[1]})
   );
 
+`ifdef TV_NO_BIST
+
+  // (The FPGA build, which is short of room and whose RAM is not the chip's,
+  // leaves the RAM's self-test out: it is over at once and found nothing.)
+  assign bist_done  = 1'b1;
+  assign b_en       = 1'b0;
+  assign b_we       = 1'b0;
+  assign b_addr     = 10'd0;
+  assign b_wdata    = 8'd0;
+  assign bist_fail  = 1'b0;
+  assign bist_errs  = 16'd0;
+  assign bist_first = 10'd0;
+  assign bist_mask  = 8'd0;
+
+`else
+
   tv_bist bist (
       .clk    (clk),
       .rst_n  (rst_s),
@@ -305,6 +325,8 @@ module tt_um_pettit_tiny_voice (
       .first  (bist_first),
       .mask   (bist_mask)
   );
+
+`endif
 
   tv_ramtest ramtest (
       .clk    (clk),
@@ -423,12 +445,24 @@ module tt_um_pettit_tiny_voice (
   wire [4:0]  cls  = (bist_fail && lastk == 4'd0) ? 5'b01111 : {|lastk, lastk};
   wire [4:0]  view = game_mode ? game_leds : ui_in[1] ? cls : leds;
 
+  // Outside the game, a tone for every accepted word, if the flash asks
+  tv_beep beeper (
+      .clk       (clk),
+      .rst_n     (rst_c),
+      .en        (beep & ~game_mode),
+      .frame_tick(frame_tick),
+      .heard     (heard),
+      .lastk     (lastk),
+      .tone      (beep_tone)
+  );
+
   // The debug stream has uo_out[7], or uo_out[3] if the flash says so
   wire        dbg7 = debug_mode & ~cfg_dbg_pin;
   wire        dbg3 = debug_mode &  cfg_dbg_pin;
 
-  // The strobe; the debug stream when that is on; else, in game mode, the tone
-  wire        out7 = dbg7 ? dbg_tx : game_mode ? game_tone : heard_t;
+  // The strobe (or, if the flash asks, a tone per word); the debug stream
+  // when that is on; else, in game mode, the game's tone
+  wire        out7 = dbg7 ? dbg_tx : game_mode ? game_tone : beep ? beep_tone : heard_t;
 
   // The first two LED pins can be the pixels' data and the debug stream
   wire        out2 = cfg_pixels ? pix_data : view[0];

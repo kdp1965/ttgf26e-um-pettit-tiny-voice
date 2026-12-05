@@ -346,6 +346,14 @@ So at the same number of false accepts, five points more words are heard; the we
 used with `--perword`, and can be tuned again once there are recordings from the real
 microphone.
 
+### A tone for every word (header byte 15, bit 1)
+
+Outside the game `uo_out[7]` changes level once per accepted word, which is a strobe for
+logic but a click through an amplifier. With this bit the pin sounds a tone for 0.2 s for
+every accepted word instead, and each class has its own pitch (421 Hz for the first word,
+class 2, rising to 640 Hz for class 15), so the words can be told apart by ear. In the game
+the pin carries the game's tones as before.
+
 ### A decision every 80 ms (flash header byte 13, bit 6)
 
 The last convolution layer normally runs for every second column of its input, which gives

@@ -74,6 +74,7 @@ module tv_engine (
     output reg  [7:0]  lvl_b,
     output wire [5:0]  agc,           // the front end's automatic gain (header byte 13)
     output reg         seven,         // seven pixels, not five (header byte 15, bit 0)
+    output reg         beep,          // a tone for every accepted word (header byte 15, bit 1)
     output reg         paint,         // one clock: the accepted word has a color for the pixels ...
     output reg  [23:0] paint_rgb,     // ... which is this: {red, green, blue}
     output reg         ramtest,       // one clock: the header asks for the RAM test mode
@@ -292,6 +293,7 @@ module tv_engine (
       agc_r  <= 6'd0;
       fast   <= 1'b0;
       seven  <= 1'b0;
+      beep   <= 1'b0;
       for (i = 0; i < 8; i = i + 1) wp[i] <= 2'd0;
       for (i = 0; i < 16; i = i + 1) score[i] <= 24'sd0;
     end else begin
@@ -355,6 +357,7 @@ module tv_engine (
             4'd14: ramtest <= (f_data == 8'h5A) & cfg_ok;
             default: begin
               seven  <= f_data[0] & cfg_ok;
+              beep   <= f_data[1] & cfg_ok;
               f_stop <= 1'b1;
               st     <= S_START;
             end

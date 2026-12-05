@@ -23,12 +23,13 @@ from . import frontend
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 DATA = os.path.join(ROOT, "data")
 # The word set: the environment variable TV_SET chooses another than the first
-# (the color words), with its own caches.  "colors12": three more colors.
+# (the color words), with its own caches.  "colors14": three more colors, and
+# "start" and "stop" (which a flash image can give the actions of "on" and "off").
 SET = os.environ.get("TV_SET", "")
 CACHE = os.path.join(DATA, "cache" + ("_" + SET if SET else ""))
 CLASSES = ["silence", "unknown", "red", "green", "blue", "yellow", "white", "on", "off"]
-if SET == "colors12":
-    CLASSES += ["pink", "purple", "orange"]
+if SET == "colors14":
+    CLASSES += ["pink", "purple", "orange", "start", "stop"]
 elif SET:
     raise SystemExit("unknown word set: " + SET)
 N = 16000

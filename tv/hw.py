@@ -4,7 +4,7 @@ from flash.  This file fixes the RAM layout and the flash image, writes the
 parameter file the RTL includes, and has the streaming reference model the
 RTL is checked against.
 
-    python -m tv.hw runs/s64/weights.npz [--config=N] [--bright=32] [--balance=R,G,B] [--agc[=RELEASE]] [--perword] [--fast] [--ramtest] [--seven]
+    python -m tv.hw runs/s64/weights.npz [--config=N] [--bright=32] [--balance=R,G,B] [--agc[=RELEASE]] [--perword] [--fast] [--ramtest] [--seven] [--beep]
                                             -> src/net_params.vh, test/flash.hex, test/flash.bin
 
 RAM: for every layer a buffer of K columns of its input (K = kernel size),
@@ -37,6 +37,8 @@ class.  The header is what makes one chip serve any word set:
     15      bit 0: seven pixels, not five.  In the game its four colors are
             then on pixels 0, 2, 4 and 6; otherwise every accepted word that
             has a color (below) paints the next pixel with it
+            bit 1: outside the game, uo_out[7] sounds a tone for 0.2 s for
+            every accepted word (a pitch per class) instead of changing level
     16..31  per class, what accepting it does to the five LEDs: bits 4..0 are
             a mask, bits 6..5 say what to do with it: 0 turn those on, 1 turn
             those off, 2 show exactly those, 3 toggle those
@@ -70,11 +72,14 @@ ON, OFF, SHOW, TOGGLE = 0, 1, 2, 3
 COLOUR_ACTIONS = [0, 0] + [(ON << 5) | (1 << i) for i in range(5)] + [(SHOW << 5) | 0x1F, (SHOW << 5) | 0x00]
 # (the second word set's pink, purple and orange, classes 9 to 11, have no LED: they only paint pixels)
 COLOUR_ACTIONS += [0, 0, 0]
-LABELS = ["", "", "RED", "GREEN", "BLUE", "YELLOW", "WHITE", "ON", "OFF", "PINK", "PURPLE", "ORANGE"]
+# (and its "start" and "stop", classes 12 and 13, do what "on" and "off" do)
+COLOUR_ACTIONS += [(SHOW << 5) | 0x1F, (SHOW << 5) | 0x00]
+LABELS = ["", "", "RED", "GREEN", "BLUE", "YELLOW", "WHITE", "ON", "OFF", "PINK", "PURPLE", "ORANGE", "START", "STOP"]
 COL_BASE = 0xFE80         # where the words' colors are
 # the color words' colors at full brightness: (red, green, blue), or None
 COLOURS = [None, None, (255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 128, 0), (255, 255, 255), None, None,
-           (255, 40, 90), (140, 0, 255), (255, 50, 0)]             # pink, purple, orange
+           (255, 40, 90), (140, 0, 255), (255, 50, 0),             # pink, purple, orange
+           None, None]                                             # start, stop
 THR_BASE = 0xFEC0         # where the words' own thresholds are
 AGC_RELEASE = {1000: 0, 500: 1, 2000: 2, 250: 3}      # blocks of 2 ms -> the header's code
 # for runs/s64-multi, from tools/threshold_test.py (dev-set speakers); none below 2048
@@ -151,7 +156,7 @@ def word_colours(colours=None, brightness=32, balance=(100, 100, 100)):
 
 
 def flash_image(layers, threshold=None, actions=None, labels=None, config=0, brightness=32, balance=(100, 100, 100), palette=None,
-                thresholds=None, agc=None, fast=False, ramtest=False, seven=False, colours=None):
+                thresholds=None, agc=None, fast=False, ramtest=False, seven=False, colours=None, beep=False):
     """The 64 KB a bank of the flash holds.  labels: a string per class (the
     color words' by default); config: CFG_* bits added together; brightness
     and balance: see pixel_levels; palette: five (red, green, blue), each 0..3;
@@ -171,7 +176,7 @@ def flash_image(layers, threshold=None, actions=None, labels=None, config=0, bri
     labels = (list(LABELS if labels is None else labels) + [""] * MAX_CLASSES)[:MAX_CLASSES]
     thr = THRESHOLD if threshold is None else int(threshold)
     cfg = 0xA0 | int(config)
-    img = bytearray(thr.to_bytes(3, "little") + bytes([ncls - 1, cfg] + pixel_levels(brightness, balance) + pal + [agc_byte, 0x5A if ramtest else 0, 1 if seven else 0]) + bytes(actions))
+    img = bytearray(thr.to_bytes(3, "little") + bytes([ncls - 1, cfg] + pixel_levels(brightness, balance) + pal + [agc_byte, 0x5A if ramtest else 0, (1 if seven else 0) | (2 if beep else 0)]) + bytes(actions))
     assert len(img) == HEADER
     for (w, b, s, d) in layers:
         co, ci, k = w.shape
@@ -356,7 +361,7 @@ if __name__ == "__main__":
                       balance=tuple(int(v) for v in opt.get("balance", "100,100,100").split(",")),
                       agc=dict(release=1000 if opt["agc"] == "1" else int(opt["agc"])) if "agc" in opt else None,
                       thresholds=(COLOUR_THRESHOLDS_FAST if "fast" in opt else COLOUR_THRESHOLDS) if "perword" in opt else None,
-                      fast="fast" in opt, ramtest="ramtest" in opt, seven="seven" in opt)
+                      fast="fast" in opt, ramtest="ramtest" in opt, seven="seven" in opt, beep="beep" in opt)
     print("threshold %d, %d classes" % (THRESHOLD, layers[-1][0].shape[0]))
     open(os.path.join(root, "test", "flash.hex"), "w").write("\n".join("%02x" % v for v in img) + "\n")
     open(os.path.join(root, "test", "flash.bin"), "wb").write(img)

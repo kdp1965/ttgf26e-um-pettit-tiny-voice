@@ -8,7 +8,8 @@ for the "unknown" class.  Nothing but the kept clips is written to disk."""
 import sys, os, tarfile
 
 KEYWORDS = ["red", "green", "blue", "yellow", "white", "off",    # "on" is too short for the corpus
-            "pink", "purple", "orange"]                         # the second word set
+            "pink", "purple", "orange", "start", "stop",        # the second word set
+            "tiny", "tape", "voice"]                            # the third: "tiny", "voice", and "tapeout" (made from "tape" and "out")
 SOUND_ALIKE = """read bread head said bed dead fed led wed rest ready
     clean queen screen been grain green grin greet agree three
     blew glue true through you two blood black blow bloom
@@ -18,7 +19,10 @@ SOUND_ALIKE = """read bread head said bed dead fed led wed rest ready
     one and own under upon only once want wand done gone dawn john
     think thing drink link pick king bank thank big pig
     people person purpose paper perfect apple couple purse
-    range strange change arrange origin foreign morning around army or""".split()
+    range strange change arrange origin foreign morning around army or
+    star started starts state step stock stopped shop top stuff staff stand store story
+    out time type timing typing shiny table take taken tight title kind mind line fine shout doubt
+    voices choice noise boys boy void point""".split()
 COMMON = """that with have this from they would there their what about which when
     make like time just know take people into year your good some could them
     other than then look come over think also back after work first well even

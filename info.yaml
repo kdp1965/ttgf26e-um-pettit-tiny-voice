@@ -20,6 +20,7 @@ project:
     - "tv_pixels.v"
     - "tv_bist.v"
     - "tv_ramtest.v"
+    - "tv_beep.v"
 pinout:
   ui[0]: "MIC_SD"
   ui[1]: "OUT_MODE (0 LEDs, 1 class number)"
@@ -36,7 +37,7 @@ pinout:
   uo[4]: "LED2 (blue) or CLASS2"
   uo[5]: "LED3 (yellow) or CLASS3"
   uo[6]: "LED4 (white) or CLASS_VALID"
-  uo[7]: "HEARD (toggles per accepted word), game tone, or debug stream"
+  uo[7]: "HEARD (toggles per accepted word, or a tone if the flash says so), game tone, or debug stream"
   uio[0]: "FLASH_CS"
   uio[1]: "FLASH_D0"
   uio[2]: "FLASH_D1"
