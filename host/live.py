@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""live.py [--port=/dev/cu.usbmodem...] [--gain=1.0] [--leds] [--file=CLIP.raw]
+
+Say words to Tiny Voice on the FPGA breakout.  This computer's microphone is
+captured at 16 kHz and streamed over the board's USB serial port; the board's
+RP2350 feeds it to the design as an I2S microphone would, and every word the
+design accepts is printed.  Ctrl-C stops.
+
+--leds       show the five LEDs on the board's display instead of the class
+             number (the words are then printed from the LED pattern's change)
+--gain=G     multiply the samples (the level meter should peak around -15 dB)
+--file=F     stream a file of 16-bit little-endian 16 kHz samples instead of
+             the microphone (a test of the path)
+
+The flash must hold the weights and the board the bitstream: run
+host/fpga_test.py once first."""
+import os, queue, sys, time
+here = os.path.dirname(os.path.abspath(__file__))
+import numpy as np
+from mpremote.transport_serial import SerialTransport
+
+CLASSES = ["silence", "unknown", "red", "green", "blue", "yellow", "white", "on", "off"]
+BLOCK = 1024                         # samples per block: 64 ms
+
+BOARD = r'''
+import sys, time, micropython, rp2, machine
+from machine import Pin
+from ttboard.boot.demoboard_detect import DemoboardDetect
+from ttboard.demoboard import DemoBoard
+DemoboardDetect.probe()
+tt = DemoBoard()
+G = lambda n: getattr(tt.pins, n).gpio_num
+
+# One sample per WS period, least significant bit first (the samples arrive
+# bit-reversed).  With nothing in the FIFO the sample is zero, not a stall.
+@rp2.asm_pio(out_init=rp2.PIO.OUT_LOW, out_shiftdir=rp2.PIO.SHIFT_RIGHT)
+def mic():
+    set(x, 0)
+    wrap_target()
+    wait(1, pin, 1)
+    wait(0, pin, 1)
+    wait(1, pin, 0)
+    wait(0, pin, 0)
+    pull(noblock)
+    set(y, 15)
+    label("bit")
+    out(pins, 1)
+    wait(1, pin, 0)
+    wait(0, pin, 0)
+    jmp(y_dec, "bit")
+    mov(pins, null)
+    wrap()
+
+def run(mode):
+    tt.shuttle.tt_um_pettit_tiny_voice.enable()
+    tt.clock_project_PWM(16384000)
+    tt.reset_project(True)
+    Pin(G("ui_in1"), Pin.OUT, value=mode)
+    rp2.PIO(1).gpio_base(Pin(16))
+    sm = rp2.StateMachine(4, mic, out_base=Pin(G("ui_in0")), in_base=Pin(G("uo_out0")))
+    N = %d
+    bufs = [bytearray(2 * N), bytearray(2 * N)]
+    mvs = [memoryview(b) for b in bufs]
+    dma = [rp2.DMA(), rp2.DMA()]
+    inp = sys.stdin.buffer
+    hdr = bytearray(1)
+    def ctrl(i, chain):
+        return dma[i].pack_ctrl(size=1, inc_read=True, inc_write=False, treq_sel=8, chain_to=dma[i ^ 1 if chain else i].channel)
+    stats = [0, 0, 0]                 # blocks, slowest load (ms), loads that finished after their turn began
+    def load(i):
+        t0 = time.ticks_ms()
+        late = not dma[i ^ 1].active() and stats[0] > 1
+        sys.stdout.write("R\n")
+        inp.readinto(hdr)
+        if hdr[0] == 0:
+            return 0
+        k = 0
+        while k < 2 * N:
+            k += inp.readinto(mvs[i][k:])
+        dma[i].config(read=bufs[i], write=0x50300010, count=N, ctrl=ctrl(i, True), trigger=False)
+        stats[0] += 1; stats[1] = max(stats[1], time.ticks_diff(time.ticks_ms(), t0)); stats[2] += late
+        return 1
+    last = -1
+    def poll():
+        nonlocal last
+        v = (int(tt.uo_out.value) >> 2) & 0x3f
+        if v != last:
+            if last != -1:
+                sys.stdout.write("E %%d\n" %% v)
+            last = v
+    micropython.kbd_intr(-1)
+    try:
+        if load(0) and load(1):
+            sm.active(1)
+            dma[0].active(1)
+            tt.reset_project(False)
+            poll()
+            cur = 0
+            while True:
+                while dma[cur].active():
+                    poll()
+                    time.sleep_ms(3)
+                if not load(cur):
+                    break
+                cur ^= 1
+    finally:
+        micropython.kbd_intr(3)
+        sm.active(0)
+        dma[0].close(); dma[1].close()
+        Pin(G("ui_in0"), Pin.IN); Pin(G("ui_in1"), Pin.IN)
+    sys.stdout.write("S %%d %%d %%d\n" %% tuple(stats))
+    sys.stdout.write("DONE\n")
+''' % BLOCK
+
+
+def main():
+    opt = dict((a[2:].split("=") + ["1"])[:2] for a in sys.argv[1:] if a.startswith("--"))
+    port = opt.get("port") or "/dev/" + sorted(p for p in os.listdir("/dev") if p.startswith("cu.usbmodem"))[0]
+    gain = float(opt.get("gain", 1.0))
+    leds_mode = "leds" in opt
+    rev = np.zeros(65536, dtype=np.uint16)
+    v = np.arange(65536, dtype=np.uint32)
+    for b in range(16):
+        rev |= (((v >> b) & 1) << (15 - b)).astype(np.uint16)
+    q = queue.Queue()
+    stream = None
+    if "file" in opt:
+        clip = np.fromfile(opt["file"], dtype="<i2")
+        for i in range(0, len(clip) - BLOCK + 1, BLOCK):
+            q.put(clip[i:i + BLOCK].copy())
+        q.put(None)
+    else:
+        import sounddevice as sd
+        pend = [np.zeros(0, dtype=np.int16)]
+        def cb(indata, frames, t, status):
+            pend[0] = np.concatenate([pend[0], indata[:, 0]])
+            while len(pend[0]) >= BLOCK:
+                q.put(pend[0][:BLOCK].copy())
+                pend[0] = pend[0][BLOCK:]
+        stream = sd.InputStream(samplerate=16000, channels=1, dtype="int16", callback=cb)
+    t = SerialTransport(port, baudrate=115200)
+    t.enter_raw_repl()
+    t.exec_raw_no_follow(BOARD + "\nrun(%d)\n" % (0 if leds_mode else 1))
+    ser = t.serial
+    print("loading the design...", flush=True)
+    line, started, stop, peak, leds, sent = b"", False, False, 0.0, 0, 0
+    try:
+        while True:
+            c = ser.read(1)
+            if not c:
+                continue
+            if c != b"\n":
+                line += c
+                continue
+            text, line = line.strip(), b""
+            if text == b"R":
+                if not started:
+                    started = True
+                    if stream:
+                        stream.start()
+                    print("listening: say red, green, blue, yellow, white, on or off.  Ctrl-C stops.", flush=True)
+                blk = None
+                if not stop:
+                    while stream and q.qsize() > 6:   # the board is a little slower than the microphone: drop what is stale
+                        q.get()
+                    try:
+                        blk = q.get(timeout=2.0)
+                    except queue.Empty:
+                        blk = np.zeros(BLOCK, dtype=np.int16)
+                if blk is None or stop:
+                    ser.write(b"\x00")
+                    continue
+                x = np.clip(blk.astype(np.float64) * gain, -32768, 32767).astype(np.int16)
+                peak = max(peak * 0.9, float(np.abs(x).max()))
+                sent += 1
+                ser.write(b"\x01" + rev[x.view(np.uint16)].astype("<u2").tobytes())
+                if stream and sent % 4 == 0:
+                    db = 20 * np.log10(max(peak, 1.0) / 32768.0)
+                    sys.stdout.write("\r  level %5.0f dB %-30s" % (db, "#" * int(max(0, (db + 60) / 2))))
+                    sys.stdout.flush()
+            elif text.startswith(b"E "):
+                v = int(text[2:])
+                stamp = "%6.1f s" % (sent * BLOCK / 16000.0)
+                if leds_mode:
+                    new = v & 31
+                    names = [n for i, n in enumerate(("red", "green", "blue", "yellow", "white")) if new >> i & 1]
+                    print("\r%s  LEDs: %-40s" % (stamp, ", ".join(names) or "all off"), flush=True)
+                    leds = new
+                else:
+                    k = v & 15
+                    print("\r%s  heard: %-40s" % (stamp, CLASSES[k].upper() if k < len(CLASSES) else "class %d" % k), flush=True)
+            elif text.startswith(b"S "):
+                n, slow, late = [int(w) for w in text.split()[1:]]
+                print("\r%d blocks of %d ms; slowest refill %d ms; %d refills came too late" % (n, BLOCK // 16, slow, late), flush=True)
+            elif text == b"DONE":
+                break
+            elif b"Traceback" in text or b"Error" in text:
+                print(text.decode(errors="replace"))
+                print(ser.read(1500).decode(errors="replace"))
+                break
+            # a KeyboardInterrupt lands in the except below
+    except KeyboardInterrupt:
+        stop = True
+        print("\nstopping...", flush=True)
+        t_end = time.time() + 3
+        buf = b""
+        while time.time() < t_end and b"DONE" not in buf:
+            c = ser.read(1)
+            buf += c
+            if buf.endswith(b"R\n"):
+                ser.write(b"\x00")
+    finally:
+        if stream:
+            stream.stop(); stream.close()
+        try:
+            t.exit_raw_repl()
+        except Exception:
+            pass
+        t.close()
+
+
+if __name__ == "__main__":
+    main()
