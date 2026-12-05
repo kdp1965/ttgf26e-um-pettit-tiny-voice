@@ -51,6 +51,10 @@ o.append('<rect width="%d" height="%d" fill="url(#bg)"/><rect width="%d" height=
 o.append('<text x="64" y="86" font-size="19" font-weight="600" letter-spacing="6" fill="#ff8c42">TINY TAPEOUT  ·  GF180MCU  ·  3 x 4 TILES</text>')
 o.append('<text x="60" y="176" font-size="92" font-weight="700" fill="url(#title)" letter-spacing="-1">Tiny Voice</text>')
 o.append('<text x="64" y="222" font-size="25" fill="#b9b4d6">A neural network that hears color words, in 53,000 bytes of weights.</text>')
+# a smaller note: the memory game, with its four colors
+for i, col in enumerate(("#ff4d5e", "#4da3ff", "#ffd84d", "#f4f6ff")):
+    o.append('<circle cx="%d" cy="251" r="5" fill="%s" opacity="0.9"/>' % (70 + i * 17, col))
+o.append('<text x="140" y="257" font-size="17" fill="#8f89b8">Also a memory game: it shows a sequence of colors, you say it back.</text>')
 
 # ---- spectrogram: 16 bands x 102 frames (2 seconds), low bands at the bottom ----
 X0, Y0, CW, CH, GAP = 64, 300, 6.6, 15.2, 1.4
