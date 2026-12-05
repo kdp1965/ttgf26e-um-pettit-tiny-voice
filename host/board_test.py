@@ -89,6 +89,14 @@ def play(path):
     left = os.stat(path)[6]
     bufs = [bytearray(BLOCK), bytearray(BLOCK)]
     dma = [rp2.DMA(), rp2.DMA()]
+    def abort():
+        # CHAN_ABORT (RP2350: DMA base + 0x464): a channel that was cut off
+        # while waiting for the PIO stays busy, and would not start again
+        mask = (1 << dma[0].channel) | (1 << dma[1].channel)
+        machine.mem32[0x50000464] = mask
+        while machine.mem32[0x50000464] & mask:
+            pass
+    abort()
     TXF = 0x50300010                 # PIO1 TXF0; its DREQ is 8
     def ctrl(i, chain):
         return dma[i].pack_ctrl(size=1, inc_read=True, inc_write=False, treq_sel=8, chain_to=dma[i ^ 1 if chain else i].channel)
@@ -141,6 +149,7 @@ def play(path):
             dma[i].ctrl = ctrl(i, False)
         for i in (0, 1):
             dma[i].active(0)
+        abort()
         sm.active(0)
         dma[0].close(); dma[1].close()
         Pin(G("ui_in0"), Pin.IN)

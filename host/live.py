@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""live.py [--port=/dev/cu.usbmodem...] [--gain=1.0] [--leds] [--file=CLIP.raw]
+"""live.py [--port=/dev/cu.usbmodem...] [--gain=1.0] [--leds] [--file=CLIP.raw] [--noreset]
 
 Say words to Tiny Voice on the FPGA breakout.  This computer's microphone is
 captured at 16 kHz and streamed over the board's USB serial port; the board's
@@ -63,6 +63,14 @@ def run(mode):
     bufs = [bytearray(2 * N), bytearray(2 * N)]
     mvs = [memoryview(b) for b in bufs]
     dma = [rp2.DMA(), rp2.DMA()]
+    def abort():
+        # CHAN_ABORT (RP2350: DMA base + 0x464): a channel that was cut off
+        # while waiting for the PIO stays busy, and would not start again
+        mask = (1 << dma[0].channel) | (1 << dma[1].channel)
+        machine.mem32[0x50000464] = mask
+        while machine.mem32[0x50000464] & mask:
+            pass
+    abort()
     inp = sys.stdin.buffer
     hdr = bytearray(1)
     def ctrl(i, chain):
@@ -113,12 +121,28 @@ def run(mode):
             dma[i].ctrl = ctrl(i, False)
         for i in (0, 1):
             dma[i].active(0)
+        abort()
         sm.active(0)
         dma[0].close(); dma[1].close()
         Pin(G("ui_in0"), Pin.IN); Pin(G("ui_in1"), Pin.IN)
     sys.stdout.write("S %%d %%d %%d\n" %% tuple(stats))
     sys.stdout.write("DONE\n")
 ''' % BLOCK
+
+
+def release(ser, seconds=5.0):
+    """Get the board out of the streaming loop, wherever it is.  It may be
+    waiting for a block's header or in the middle of a block, with Ctrl-C
+    switched off: zeros complete any block and then answer "stop".  Returns
+    True once the board has said DONE."""
+    ser.timeout = 0.05
+    buf, t_end = b"", time.time() + seconds
+    while time.time() < t_end:
+        ser.write(bytes(64))
+        buf += ser.read(256)
+        if b"DONE" in buf:
+            return True
+    return False
 
 
 def main():
@@ -146,8 +170,37 @@ def main():
                 q.put(pend[0][:BLOCK].copy())
                 pend[0] = pend[0][BLOCK:]
         stream = sd.InputStream(samplerate=16000, channels=1, dtype="int16", callback=cb)
-    t = SerialTransport(port, baudrate=115200)
-    t.enter_raw_repl()
+    def connect():
+        t = SerialTransport(port, baudrate=115200)
+        try:
+            t.enter_raw_repl()
+        except Exception:
+            # an earlier run was cut off and the board is still in its loop
+            print("the board was still streaming from an earlier run: releasing it...", flush=True)
+            release(t.serial)
+            t.serial.write(b"\r\x03\x03")
+            time.sleep(0.5)
+            t.serial.timeout = None
+            t.enter_raw_repl()
+        return t
+    t = connect()
+    if "noreset" not in opt:
+        # Start from a reset of the board's processor.  After a run that was
+        # cut off, later runs have played at the wrong speed and heard nothing
+        # until the board was reset; the cause is not known, so every session
+        # starts clean.
+        print("resetting the board...", flush=True)
+        t.exec_raw_no_follow("import machine\nmachine.reset()\n")
+        try:
+            t.close()
+        except Exception:
+            pass
+        time.sleep(1.5)
+        t_end = time.time() + 20
+        while time.time() < t_end and not os.path.exists(port):
+            time.sleep(0.2)
+        time.sleep(2.5)
+        t = connect()
     t.exec_raw_no_follow(BOARD + "\nrun(%d)\n" % (0 if leds_mode else 1))
     ser = t.serial
     print("loading the design...", flush=True)
@@ -210,15 +263,8 @@ def main():
     except KeyboardInterrupt:
         stop = True
         print("\nstopping...", flush=True)
-        ser.timeout = 0.2
-        ser.write(b"\x00")                # the board may already be waiting for a block
-        t_end = time.time() + 4
-        buf = b""
-        while time.time() < t_end and b"DONE" not in buf:
-            buf += ser.read(64)
-            if buf.rstrip().endswith(b"R"):   # the board ends its lines with CR LF
-                ser.write(b"\x00")
-                buf = b""
+        if not release(ser):
+            print("the board did not answer; the next run will release it", flush=True)
     finally:
         if stream:
             stream.stop(); stream.close()
