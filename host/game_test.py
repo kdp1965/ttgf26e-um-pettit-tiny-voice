@@ -131,8 +131,6 @@ def main():
                 elif phase in ("watch", "again") and shown and now() - last_show > 1.2:
                     seq = [NAME[p] for p in shown]
                     log("shown  " + " ".join(seq))
-                    if any(a == b for a, b in zip(seq, seq[1:])):
-                        problems.append("a color twice in a row: %s" % seq)
                     if phase == "again":
                         games.append(seq)
                         say(["off"]); phase = "off"; t_mark = now(); idle_leds = set()

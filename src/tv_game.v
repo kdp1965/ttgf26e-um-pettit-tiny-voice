@@ -11,8 +11,9 @@
 //   - Saying nothing does not: the recognizer misses words far more often
 //     than it mistakes one for another, so a word that was not heard is just
 //     said again.
-//   - The same color never comes twice in a row, because the recognizer
-//     accepts a repeated word only after a pause.
+//   - The same color can come twice in a row.  The recognizer accepts a
+//     repeated word only after a pause, so the player waits for the LED to
+//     flash before saying it again.
 //
 // The game does not know the words.  It is told what the flash header says
 // the accepted class does to the LEDs (`act_op`, `act_mask`):
@@ -50,6 +51,11 @@ module tv_game (
 
     // Something unpredictable, for the random numbers
     input  wire       noise,
+
+    // For a display: rounds completed in this game (it stays after the game
+    // until the next one starts), and the most in any game since reset
+    output reg  [4:0] score,
+    output reg  [4:0] best,
 
     output reg  [4:0] leds,
     output reg        tone           // a square wave for a buzzer
@@ -109,7 +115,6 @@ module tv_game (
   reg  [31:0] seed;                   // the game's seed
   reg  [31:0] play;                   // the LFSR that replays the sequence
   reg  [3:0]  sc;                     // LFSR steps left before the next color
-  reg  [2:0]  prev;                   // the color before: {there was one, color}
   reg  [1:0]  cur;                    // the color in hand
 
   reg  [16:0] tc;                     // tone: clocks into the half period
@@ -123,10 +128,8 @@ module tv_game (
     lfsr = {v[30:0], v[31] ^ v[21] ^ v[1] ^ v[0]};
   endfunction
 
-  // The next color: the LFSR's low two bits, moved on by one if that would
-  // repeat the color before
-  wire [1:0] raw       = play[1:0];
-  wire [1:0] next_col  = (prev[2] && raw == prev[1:0]) ? raw + 2'd1 : raw;
+  // The next color: the LFSR's low two bits
+  wire [1:0] next_col  = play[1:0];
 
   // ---------------------------------------------------------------------
   // The word just accepted
@@ -230,6 +233,7 @@ module tv_game (
       idx     <= 5'd0;
       t       <= 8'd0;
       flash_t <= 8'd0;
+      score   <= 5'd0;
     end else begin
 
       // The flash of a heard color runs out by itself
@@ -243,6 +247,7 @@ module tv_game (
           if (said_on) begin
             seed   <= rnd;
             len    <= 5'd1;
+            score  <= 5'd0;
             listen <= 1'b0;
             gs     <= G_BEGIN;
           end
@@ -252,7 +257,6 @@ module tv_game (
         G_BEGIN: begin
           idx  <= 5'd0;
           play <= seed;
-          prev <= 3'b000;
           sc   <= 4'd8;
           gs   <= G_STEP;
         end
@@ -264,7 +268,6 @@ module tv_game (
             sc   <= sc - 4'd1;
           end else begin
             cur  <= next_col;
-            prev <= {1'b1, next_col};
             t    <= T_SHOW_ON;
             gs   <= listen ? G_LISTEN : G_SHOW_ON;
           end
@@ -305,8 +308,10 @@ module tv_game (
             flash_c <= said;
             flash_t <= T_FLASH;
             if (idx + 5'd1 == len) begin
-              t  <= T_ROUND;
-              gs <= G_ROUND;
+              score <= len;
+              if (len > best) best <= len;
+              t     <= T_ROUND;
+              gs    <= G_ROUND;
             end else begin
               idx <= idx + 5'd1;
               sc  <= 4'd8;
@@ -349,6 +354,7 @@ module tv_game (
           if (said_on) begin
             seed   <= rnd;
             len    <= 5'd1;
+            score  <= 5'd0;
             listen <= 1'b0;
             gs     <= G_BEGIN;
           end
@@ -363,6 +369,9 @@ module tv_game (
         listen <= 1'b0;
       end
     end
+
+    // The best score lasts until reset, not until game mode is left
+    if (!rst_n) best <= 5'd0;
   end
 
 endmodule

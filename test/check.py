@@ -1,4 +1,4 @@
-"""check.py WEIGHTS.npz [frames] [gain] [bank] [debug]   Runs the RTL on a test clip and compares
+"""check.py WEIGHTS.npz [frames] [gain] [bank] [debug] [config]   Runs the RTL on a test clip and compares
 every band level, layer output, score and LED state with the reference model.
 Run from test/ with iverilog on the PATH.   check.py --random[=CLASSES] makes
 random weights, a low threshold and a mix of LED actions.  gain (0..3, the
@@ -6,7 +6,9 @@ ui_in[3:2] setting) makes the microphone's words that much quieter, with
 random bits below the ones the chip keeps, and a stretch loud enough to hit
 the limit.  bank (0..3, ui_in[7:6]) puts the flash image in that 64 KB of
 the flash.  debug (0 or 1, ui_in[5]) turns the serial debug stream on and
-compares every byte of it too."""
+compares every byte of it too.  config (0..7) is the flash header's
+configuration: 1 the I2C display (what it shows is compared), 2 the WS2812
+pixels (compared too), 4 the debug stream on uo_out[3]."""
 import os, subprocess, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import numpy as np
@@ -17,7 +19,10 @@ frames = int(sys.argv[2]) if len(sys.argv) > 2 else 50
 gain = int(sys.argv[3]) if len(sys.argv) > 3 else 0
 bank = int(sys.argv[4]) if len(sys.argv) > 4 else 0
 debug = int(sys.argv[5]) if len(sys.argv) > 5 else 0
+config = int(sys.argv[6]) if len(sys.argv) > 6 else 0
 actions = None
+labels = None
+bright, balance, palette = 32, (100, 100, 100), None
 if sys.argv[1].startswith("--random"):
     ncls = int(sys.argv[1].split("=")[1]) if "=" in sys.argv[1] else 9
     rng = np.random.default_rng(3)
@@ -25,10 +30,14 @@ if sys.argv[1].startswith("--random"):
     layers = [(rng.integers(-24, 25, (co, ci, k)).astype(np.int8), rng.integers(-3000, 3000, co).astype(np.int16), s, 1) for co, ci, k, s in spec]
     hw.set_threshold(2000)
     actions = [int(v) for v in rng.integers(0, 128, 16)]
+    abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    bright, balance = 157, (100, 61, 33)
+    palette = [tuple(int(v) for v in rng.integers(0, 4, 3)) for _ in range(5)]
+    labels = ["".join(abc[int(v)] for v in rng.integers(0, len(abc), int(rng.integers(0, 9)))) for _ in range(16)]
 else:
     layers = hw.load_layers(sys.argv[1])
 open(os.path.join(here, "..", "src", "net_params.vh"), "w").write(hw.params_vh(layers))
-open(os.path.join(here, "flash.hex"), "w").write("\n".join("%02x" % v for v in hw.flash_image(layers, actions=actions)) + "\n")
+open(os.path.join(here, "flash.hex"), "w").write("\n".join("%02x" % v for v in hw.flash_image(layers, actions=actions, labels=labels, config=config, brightness=bright, balance=balance, palette=palette)) + "\n")
 
 # the clip: speech from the test set, several clips one after the other, loud
 d = np.load(os.path.join(here, "..", "data", "cache", "audio_test.npz"))
@@ -51,7 +60,21 @@ feats = frontend.features_ref([0] + [int(v) for v in x])
 ref = hw.Stream(layers, actions=actions)
 exp = []
 uart = []                # the debug stream: a packet per frame, and one per decision
-for fr in feats:
+disp = hw.Display(labels)
+dexp, pexp = [], []      # what the display shows and what the pixels are sent, when they change
+on_from = None           # the first frame with the configuration read from the flash
+for f, fr in enumerate(feats):
+    # the frame's start: the display moves on and, every fourth frame, is
+    # sent; the pixels are sent every frame
+    disp.tick()
+    if on_from is not None:
+        if (f - on_from) % 4 == 3:
+            line = "".join("%04x" % p for p in disp.window())
+            if not dexp or dexp[-1] != line:
+                dexp.append(line)
+        line = "".join("%02x" % b for b in hw.pixel_frame(ref.leds, hw.pixel_levels(bright, balance), palette))
+        if not pexp or pexp[-1] != line:
+            pexp.append(line)
     exp += ["F %d %d" % (k, v) for k, v in enumerate(fr)]
     uart += [0xF0] + [int(v) for v in fr]
     n0 = len(ref.log)
@@ -60,6 +83,10 @@ for fr in feats:
         if item[0] == "L":
             exp += ["L %d %d %d" % (item[1], o, v) for o, v in enumerate(item[2])]
         else:
+            if on_from is None:
+                on_from = f + 1
+            if item[2]:
+                disp.load(item[2])
             exp += ["S " + " ".join(str(v) for v in item[1]), "D %d %d" % (item[3], item[4])]
             uart += [0xF1, len(item[1])]
             for v in item[1]:
@@ -67,10 +94,10 @@ for fr in feats:
             uart += [item[4], item[3]]
 
 gl = os.environ.get("GATES") == "yes"
-src = ["../src/tt_um_pettit_tiny_voice.v", "../src/tv_frontend.v", "../src/tv_flash.v", "../src/tv_engine.v", "../src/tv_ram.v", "../src/tv_game.v", "../src/tv_debug.v"]
+src = ["../src/tt_um_pettit_tiny_voice.v", "../src/tv_frontend.v", "../src/tv_flash.v", "../src/tv_engine.v", "../src/tv_ram.v", "../src/tv_game.v", "../src/tv_debug.v", "../src/tv_display.v", "../src/tv_pixels.v"]
 cmd = ["iverilog", "-g2012", "-o", "sim.vvp", "-I", "../src", "-DTV_BEHAVIORAL_RAM", "-Ptb.NS=%d" % ns] + src + ["tb.v"]
 subprocess.check_call(cmd, cwd=here)
-simout = subprocess.run(["vvp", "-n", "sim.vvp", "+gain=%d" % gain, "+bank=%d" % bank, "+debug=%d" % debug], cwd=here, capture_output=True, text=True).stdout
+simout = subprocess.run(["vvp", "-n", "sim.vvp", "+gain=%d" % gain, "+bank=%d" % bank, "+debug=%d" % debug, "+cfg=%d" % config], cwd=here, capture_output=True, text=True).stdout
 print("".join(l + "\n" for l in simout.split("\n") if "front end" in l), end="")
 got = open(os.path.join(here, "trace.txt")).read().split("\n")[:-1]
 kinds = {k: sum(1 for l in exp if l[0] == k) for k in "FLSD"}
@@ -82,10 +109,16 @@ if bad is None and len(got) == len(exp) and os.environ.get("SAVE_CI"):
     open(os.path.join(ci, "expected.txt"), "w").write("\n".join(exp) + "\n")
     open(os.path.join(ci, "ns.txt"), "w").write("%d\n" % ns)
     open(os.path.join(ci, "gain.txt"), "w").write("%d\n" % gain)
-    open(os.path.join(ci, "plus.txt"), "w").write("+gain=%d +bank=%d +debug=%d\n" % (gain, bank, debug))
-    open(os.path.join(ci, "uart.txt"), "w").write("".join("%02x\n" % v for v in (uart if debug else [])))
+    open(os.path.join(ci, "plus.txt"), "w").write("+gain=%d +bank=%d +debug=%d +cfg=%d\n" % (gain, bank, debug, config))
+    open(os.path.join(ci, "disp.txt"), "w").write("".join(l + "\n" for l in (dexp if config & 1 else [])))
+    open(os.path.join(ci, "pix.txt"), "w").write("".join(l + "\n" for l in (pexp if config & 2 else [])))
+    open(os.path.join(ci, "uart.txt"), "w").write("".join("%02x\n" % v for v in ((uart[17 * on_from:] if config & 4 else uart) if debug else [])))
 ugot = [int(l, 16) for l in open(os.path.join(here, "uart.txt")).read().split()]
 uexp = uart if debug else []
+if config & 4 and on_from is not None:
+    # until the configuration has been read the stream is on uo_out[7]: the
+    # frames before that are not on the pin the testbench reads
+    uexp = uexp[17 * on_from:]
 # the stream of the last frame may still be going out when the simulation ends
 ubad = next((i for i, (a, b) in enumerate(zip(ugot, uexp)) if a != b), None)
 if ubad is not None or len(ugot) < len(uexp) - 60 or len(ugot) > len(uexp):
@@ -93,6 +126,15 @@ if ubad is not None or len(ugot) < len(uexp) - 60 or len(ugot) > len(uexp):
     sys.exit(1)
 if debug:
     print("debug stream: %d bytes the same (%d expected in all)" % (len(ugot), len(uexp)))
+# the display and the pixels: the last change may come after the last frame
+for name, want, on in (("disp.txt", dexp, config & 1), ("pix.txt", pexp, config & 2)):
+    have = open(os.path.join(here, name)).read().split("\n")[:-1]
+    want = want if on else []
+    if have[:len(want)] != want or len(have) > len(want) + 1 or any("ERROR" in l for l in have):
+        print("%s DIFFERENT: from the RTL %s, expected %s" % (name, have[:12], want[:12]))
+        sys.exit(1)
+    if on:
+        print("%s: %d changes the same" % ("display" if name[0] == "d" else "pixels", len(want)))
 if bad is None and len(got) == len(exp):
     print("the same: %d lines (%d band levels, %d layer outputs, %d score updates) over %d frames; gain setting %d, bank %d, %d samples at the limit" % (
         len(exp), kinds["F"], kinds["L"], kinds["S"], len(feats), gain, bank, int((np.abs(x) >= 32767).sum())))

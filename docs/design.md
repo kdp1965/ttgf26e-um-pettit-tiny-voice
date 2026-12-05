@@ -205,6 +205,7 @@ sequence back. Each round the sequence is one color longer, up to 31.
   (`[5]`), white (`[6]`). Green is not in the game.
 - Say "on" to start. `uo_out[7]` is the tone, a square wave for a piezo buzzer or a small
   amplifier (red 310 Hz, blue 209 Hz, yellow 252 Hz, white 415 Hz).
+- The same color can come twice in a row.
 - After the sequence there is 0.6 s of silence; then say the colors. The LED of each color
   that was heard flashes. **Wait for the flash before saying the next color**: a word the
   chip did not hear costs nothing and can be said again, but if it misses one and hears the
@@ -220,10 +221,45 @@ five is "start", one that shows none is "stop".
 The sequence is not stored. A 32-bit LFSR (x^32 + x^22 + x^2 + x + 1) runs all the time and
 is stirred every clock by the low bit of the network's accumulator and by the microphone's
 data bit; its value when "on" is heard is the game's seed, and the sequence is replayed from
-the seed, eight LFSR steps per color, both to show it and to check the answers. A color that
-would repeat the one before is moved on by one, because the recognizer accepts the same word
-twice only after a pause. Tones sound only while the chip shows the sequence and at the end
+the seed, eight LFSR steps per color, both to show it and to check the answers. The same
+color can come twice in a row; the recognizer accepts a repeated word only after a pause,
+which waiting for the LED's flash gives it. Tones sound only while the chip shows the sequence and at the end
 of a game, so the microphone never hears them while the chip listens.
+
+### A board of its own: display and pixels (`tv_display.v`, `tv_pixels.v`, flash header byte 4)
+
+With the standard QSPI PMOD the pins are as in the tables above. Three bits in the flash
+header move things for a board made for this design. They are off unless the byte has `Ah`
+in its high half, so an erased flash or an older image changes nothing.
+
+| Bit | What changes |
+|---|---|
+| 0 | `uio[6]` and `uio[7]` become I2C SCL and SDA (open drain, 100 kHz) to an HT16K33 with four 14-segment characters at address 70h, such as Adafruit's alphanumeric backpack |
+| 1 | `uo_out[2]` becomes the data line of five WS2812 pixels |
+| 2 | the debug stream moves to `uo_out[3]`, so `uo_out[7]` keeps the strobe or the game's tone |
+
+**Do not set bit 0 with the standard QSPI PMOD.** Its two RAM chips are selected by
+`uio[6]` and `uio[7]`, and they disturb the flash when those pins move.
+
+**The display** shows the word just heard. The words' spellings are in the flash, at FF00h,
+already as segment patterns, so the chip has no font and any word set brings its own labels.
+A word longer than four characters scrolls: it rests 0.8 s, moves a character every 0.3 s,
+rests at its end and starts again. In game mode the display shows the best score since reset
+on the left, with a decimal point, and the current game's score on the right.
+
+**The pixels** show the five LEDs, pixel n for LED n, each in the color the header gives it:
+with the color words red, green, blue, yellow and white. The header also has the level of
+red, green and blue, which sets the brightness and corrects the balance between the three.
+`tv/hw.py` takes one brightness and a percentage per color:
+`flash_image(layers, config=3, brightness=40, balance=(100, 60, 80))`. WS2812 pixels on 5 V
+need a level shifter on the data line; from 3.3 V they do not.
+
+The display's I2C side only writes and never looks at the acknowledge bit. Every frame it
+sends one of four transactions in turn (oscillator on, display on, brightness, the four
+characters), so a display plugged in at any time is right within 80 ms. The label is read
+from the flash by the engine when a word is accepted, after the LED action, and kept in 120
+registers. The pixels are sent every frame: 120 bits of 20 clocks each (1.22 us), high for
+5 clocks (305 ns) for a 0 and 13 (793 ns) for a 1, then low until the next frame.
 
 ### The debug stream (`tv_debug.v`, `ui_in[5]` high)
 
@@ -272,7 +308,10 @@ The network's 880 bytes and the filter state's 144 fill the RAM exactly.
 |---|---|
 | 0 .. 2 | the threshold, low byte first |
 | 3 | the number of classes minus one (16 classes at most) |
-| 4 .. 15 | zero |
+| 4 | configuration: `A0h` plus bit 0 an I2C display on `uio[7:6]`, bit 1 WS2812 pixels on `uo_out[2]`, bit 2 the debug stream on `uo_out[3]`; any value without `Ah` in its high half means none of them |
+| 5 .. 7 | how bright the pixels' red, green and blue are (0 to 255 each) |
+| 8 .. 12 | the color of each of the five pixels: bits 1..0 red, 3..2 green, 5..4 blue, each 0 off, 1 a quarter, 2 half, 3 all of that color's level |
+| 13 .. 15 | zero |
 | 16 .. 31 | per class, what accepting it does to the LEDs: bits 4..0 a mask, bits 6..5 the operation (0 turn those on, 1 turn those off, 2 show exactly those, 3 toggle those) |
 | 32 .. 3231 | layer 1 |
 | 3232 .. 15647 | layer 2 |
@@ -280,12 +319,13 @@ The network's 880 bytes and the filter state's 144 fill the RAM exactly.
 | 28064 .. 40479 | layer 4 |
 | 40480 .. 52895 | layer 5 |
 | 52896 .. 53489 | the linear layer (for 9 classes) |
+| FF00h .. FFFFh | per class 16 bytes: the word as eight 14-segment characters for the display, two bytes each, low first (bit 15 set: blank) |
 
 Within a layer, for each output: the bias (2 bytes, low first), then for each kernel tap,
 oldest column first, the weight of every input channel.
 
-The chip reads bytes 0 to 3 every time the linear layer is about to run, and one of bytes 16
-to 31 when a word is accepted. Nothing in the logic knows which words the weights stand for,
+The chip reads bytes 0 to 12 every time the linear layer is about to run, and one of bytes 16
+to 31 and that class's label when a word is accepted. Nothing in the logic knows which words the weights stand for,
 so a different word set, threshold or LED behaviour is a different flash image. What is fixed
 in the silicon is the shape of the network and the front end.
 
@@ -399,7 +439,8 @@ The three additions were checked on the FPGA as well:
 | Weight banks | banks 1 and 2 programmed with thresholds 1,500 and 14,000, bank 0 left at 6,144, bank 3 erased | each bank accepts exactly what the reference model accepts with that bank's threshold; the erased bank accepts nothing |
 | Game | `host/game_test.py` plays it: watches the LEDs and the tone, answers with test-set words | rounds answered, a wrong color gives the buzz and the right score, "on" restarts, "off" stops; sequences differ from game to game |
 
-`make -C test game` runs the game alone against a player in the testbench (96,351 checks).
+`make -C test game` runs the game alone against a player in the testbench (96,302 checks),
+and `make -C test display` the display against a model of the HT16K33 (54,200 checks).
 
 **At gate level** (`make -C test gl`): the hardened netlist with the SRAM macro's own model,
 against the RTL, comparing every write to the RAM and every change of the outputs.

@@ -22,6 +22,20 @@
 //                QSPI PMOD: [0] CS, [1] D0, [2] D1, [3] SCK, [4] D2, [5] D3;
 //                [6] and [7], the PMOD's RAM selects, are held high
 //
+// Byte 4 of the flash header can move three things, for a board made for
+// this design (it counts only as Ah in its high half; anything else, and
+// the pins are as above):
+//
+//   bit 0        uio[6] and uio[7] are I2C SCL and SDA (open drain) to an
+//                HT16K33 display with four 14-segment characters: the word
+//                just heard, or the game's scores
+//   bit 1        uo_out[2] is the data line of five WS2812 pixels that show
+//                the five LEDs, each in a color of its own (header bytes
+//                5 to 7 say how bright red, green and blue are, 8 to 12 the
+//                color of each pixel)
+//   bit 2        the debug stream is on uo_out[3], so that uo_out[7] keeps
+//                the strobe or the tone
+//
 // The clock is 16.384 MHz (1024 clocks per 16 kHz sample).  It must not be
 // below 16.0 MHz: the microphone's SCK, clk/16, has to stay at or above 1 MHz.
 //
@@ -33,6 +47,8 @@
 //   tv_ram        1 KB shared by the front end and the engine
 //   tv_game       the memory game played by voice (ui_in[4])
 //   tv_debug      band levels and scores as a serial stream (ui_in[5])
+//   tv_display    the word or the scores on an I2C display
+//   tv_pixels     the LEDs as WS2812 pixels
 `default_nettype none
 
 module tt_um_pettit_tiny_voice (
@@ -101,6 +117,26 @@ module tt_um_pettit_tiny_voice (
   wire        noise;
   wire [4:0]  game_leds;
   wire        game_tone;
+  wire [4:0]  game_score;
+  wire [4:0]  game_best;
+
+  // Engine -> display, and the display's and the pixels' lines
+  wire [2:0]  cfg;
+  wire [7:0]  lvl_r;
+  wire [7:0]  lvl_g;
+  wire [7:0]  lvl_b;
+  wire [29:0] pal;
+  wire        lbl_start;
+  wire        lbl_valid;
+  wire [7:0]  lbl_data;
+  wire        i2c_scl;
+  wire        i2c_sda;
+  wire        pix_data;
+
+  // What the flash header's configuration byte asks for
+  wire        cfg_display = cfg[0];
+  wire        cfg_pixels  = cfg[1];
+  wire        cfg_dbg_pin = cfg[2];
 
   // Engine <-> debug stream, and its RAM reads
   wire        decided;
@@ -166,6 +202,14 @@ module tt_um_pettit_tiny_voice (
       .act_valid (act_valid),
       .act_op    (act_op),
       .act_mask  (act_mask),
+      .cfg       (cfg),
+      .lvl_r     (lvl_r),
+      .lvl_g     (lvl_g),
+      .lvl_b     (lvl_b),
+      .pal       (pal),
+      .lbl_start (lbl_start),
+      .lbl_valid (lbl_valid),
+      .lbl_data  (lbl_data),
       .decided   (decided),
       .ncls_m1   (ncls_m1),
       .dbg_sel   (dbg_sel),
@@ -210,6 +254,8 @@ module tt_um_pettit_tiny_voice (
       .act_op    (act_op),
       .act_mask  (act_mask),
       .noise     (noise ^ ui_in[0]),
+      .score     (game_score),
+      .best      (game_best),
       .leds      (game_leds),
       .tone      (game_tone)
   );
@@ -233,6 +279,35 @@ module tt_um_pettit_tiny_voice (
       .tx        (dbg_tx)
   );
 
+  tv_display disp (
+      .clk       (clk),
+      .rst_n     (rst_s),
+      .en        (cfg_display),
+      .frame_tick(frame_tick),
+      .game_mode (game_mode),
+      .lbl_start (lbl_start),
+      .lbl_valid (lbl_valid),
+      .lbl_data  (lbl_data),
+      .score     (game_score),
+      .best      (game_best),
+      .scl       (i2c_scl),
+      .sda       (i2c_sda)
+  );
+
+  // The pixels show the LEDs whatever uo_out[6:2] is showing
+  tv_pixels pixels (
+      .clk       (clk),
+      .rst_n     (rst_s),
+      .en        (cfg_pixels),
+      .frame_tick(frame_tick),
+      .leds      (game_mode ? game_leds : leds),
+      .lvl_r     (lvl_r),
+      .lvl_g     (lvl_g),
+      .lvl_b     (lvl_b),
+      .pal       (pal),
+      .dout      (pix_data)
+  );
+
   // ---------------------------------------------------------------------
   // The outputs
   // ---------------------------------------------------------------------
@@ -248,12 +323,24 @@ module tt_um_pettit_tiny_voice (
   // game mode, the game's LEDs
   wire [4:0]  view = game_mode ? game_leds : ui_in[1] ? {|lastk, lastk} : leds;
 
-  // The strobe; the debug stream when that is on; else, in game mode, the tone
-  wire        out7 = debug_mode ? dbg_tx : game_mode ? game_tone : heard_t;
+  // The debug stream has uo_out[7], or uo_out[3] if the flash says so
+  wire        dbg7 = debug_mode & ~cfg_dbg_pin;
+  wire        dbg3 = debug_mode &  cfg_dbg_pin;
 
-  assign uo_out  = {out7, view, mic_ws, mic_sck};
-  assign uio_out = {2'b11, dout[3], dout[2], sck,  dout[1], dout[0], cs_n};
-  assign uio_oe  = {2'b11, doe[3],  doe[2],  1'b1, doe[1],  doe[0],  1'b1};
+  // The strobe; the debug stream when that is on; else, in game mode, the tone
+  wire        out7 = dbg7 ? dbg_tx : game_mode ? game_tone : heard_t;
+
+  // The first two LED pins can be the pixels' data and the debug stream
+  wire        out2 = cfg_pixels ? pix_data : view[0];
+  wire        out3 = dbg3       ? dbg_tx   : view[1];
+
+  // uio[7:6]: held high, or open-drain I2C (driven low or released)
+  wire [1:0]  i2c_out = cfg_display ? 2'b00                : 2'b11;
+  wire [1:0]  i2c_oe  = cfg_display ? {~i2c_sda, ~i2c_scl} : 2'b11;
+
+  assign uo_out  = {out7, view[4:2], out3, out2, mic_ws, mic_sck};
+  assign uio_out = {i2c_out, dout[3], dout[2], sck,  dout[1], dout[0], cs_n};
+  assign uio_oe  = {i2c_oe,  doe[3],  doe[2],  1'b1, doe[1],  doe[0],  1'b1};
 
   wire _unused = &{ena, uio_in[7:6], uio_in[3], uio_in[0], f_addr[23:16], 1'b0};
 

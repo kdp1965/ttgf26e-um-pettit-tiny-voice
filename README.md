@@ -108,7 +108,11 @@ then the weights (`python -m tv.hw runs/<name>/weights.npz` writes `test/flash.b
 |---|---|
 | 0..2 | the threshold, low byte first: a word is accepted when its score beats silence (class 0) and unknown (class 1) by more than this |
 | 3 | the number of classes minus one; classes 2 and up are words, 16 classes at most |
-| 4..15 | zero |
+| 4 | configuration: `A0h` plus bit 0 an I2C display on `uio[7:6]`, bit 1 WS2812 pixels on `uo_out[2]`, bit 2 the debug stream on `uo_out[3]`; any value without `Ah` in its high half means none of them |
+| 5..7 | how bright the pixels' red, green and blue are (0 to 255 each) |
+| 8..12 | the color of each of the five pixels: bits 1..0 red, 3..2 green, 5..4 blue, each 0 off, 1 a quarter, 2 half, 3 all of that color's level |
+| 13..15 | zero |
+| FF00h..FFFFh | per class 16 bytes: the word as eight 14-segment characters for the display, two bytes each, low first (bit 15 set: blank) |
 | 16..31 | per class, what accepting it does to the LEDs: bits 4..0 a mask, bits 6..5 what to do with it (0 turn those on, 1 turn those off, 2 show exactly those, 3 toggle those) |
 
 What is fixed in the chip is the shape of the network (16 bands in, five layers of 64

@@ -4,7 +4,8 @@ from flash.  This file fixes the RAM layout and the flash image, writes the
 parameter file the RTL includes, and has the streaming reference model the
 RTL is checked against.
 
-    python -m tv.hw runs/s64/weights.npz    -> src/net_params.vh, test/flash.hex
+    python -m tv.hw runs/s64/weights.npz [--config=N] [--bright=32] [--balance=R,G,B]
+                                            -> src/net_params.vh, test/flash.hex, test/flash.bin
 
 RAM: for every layer a buffer of K columns of its input (K = kernel size),
 used as a ring: `wp` is the slot the next column is written to, which is
@@ -12,15 +13,27 @@ also the oldest column once it has been advanced.
 
 Flash: a 32-byte header, then per layer, per output o: bias (2 bytes, low
 first), then for each kernel tap (oldest column first) the weights of every
-input channel.  The header is what makes one chip serve any word set:
+input channel; and at FF00h, the last 256 bytes of the 64 KB, a label per
+class.  The header is what makes one chip serve any word set:
 
     0..2    the threshold, low byte first: a word is accepted when its score
             beats silence (class 0) and unknown (class 1) by more than this
     3       the number of classes - 1 (classes 2 and up are words; 16 at most)
-    4..15   0
+    4       configuration: A0h + bit 0 an I2C display on uio[7:6], bit 1
+            WS2812 pixels on uo_out[2], bit 2 the debug stream on uo_out[3];
+            anything without Ah in the high half means none of them
+    5..7    how bright the pixels' red, green and blue are (0..255 each)
+    8..12   the color of each of the five pixels: bits 1..0 red, 3..2 green,
+            5..4 blue, each 0 off, 1 a quarter, 2 half, 3 all of its level
+    13..15  0
     16..31  per class, what accepting it does to the five LEDs: bits 4..0 are
             a mask, bits 6..5 say what to do with it: 0 turn those on, 1 turn
             those off, 2 show exactly those, 3 toggle those
+
+Labels: per class 16 bytes, eight characters of two bytes (low first), each
+the segments of a 14-segment character (bit 0 segment A ... bit 13 segment
+N, bit 14 the decimal point; bit 15 set means blank).  The font is here
+(FONT14), not in the chip.
 
 Scores: s[c] = s[c] - (s[c] >> 2) + score[c] every time the last layer runs
 (a leaky sum over about the last four columns), instead of the plain sum over
@@ -36,6 +49,30 @@ MAX_CLASSES = 16
 ON, OFF, SHOW, TOGGLE = 0, 1, 2, 3
 # the colour words: silence, unknown, red, green, blue, yellow, white, on, off
 COLOUR_ACTIONS = [0, 0] + [(ON << 5) | (1 << i) for i in range(5)] + [(SHOW << 5) | 0x1F, (SHOW << 5) | 0x00]
+LABELS = ["", "", "RED", "GREEN", "BLUE", "YELLOW", "WHITE", "ON", "OFF"]
+LABEL_BASE = 0xFF00       # where the labels are, in the 64 KB the image has
+CFG_DISPLAY, CFG_PIXELS, CFG_DEBUG_PIN = 1, 2, 4
+
+# 14-segment characters as the HT16K33 backpacks are wired: bit 0 A (top), 1 B,
+# 2 C, 3 D (bottom), 4 E, 5 F, 6 G1 and 7 G2 (the middle bar's halves), 8 H
+# (upper left diagonal), 9 J (upper middle), 10 K (upper right diagonal),
+# 11 L (lower left diagonal), 12 M (lower middle), 13 N (lower right diagonal)
+FONT14 = {
+    " ": 0x0000, "-": 0x00C0, "+": 0x12C0, "*": 0x3FC0, "/": 0x0C00, "_": 0x0008, "?": 0x1083,
+    "0": 0x0C3F, "1": 0x0006, "2": 0x00DB, "3": 0x008F, "4": 0x00E6, "5": 0x2069, "6": 0x00FD, "7": 0x0007, "8": 0x00FF, "9": 0x00EF,
+    "A": 0x00F7, "B": 0x128F, "C": 0x0039, "D": 0x120F, "E": 0x00F9, "F": 0x0071, "G": 0x00BD, "H": 0x00F6, "I": 0x1209,
+    "J": 0x001E, "K": 0x2470, "L": 0x0038, "M": 0x0536, "N": 0x2136, "O": 0x003F, "P": 0x00F3, "Q": 0x203F, "R": 0x20F3,
+    "S": 0x00ED, "T": 0x1201, "U": 0x003E, "V": 0x0C30, "W": 0x2836, "X": 0x2D00, "Y": 0x1500, "Z": 0x0C09,
+}
+
+
+def label_patterns(text):
+    """A label as its eight segment patterns."""
+    text = (text or "").upper()
+    assert len(text) <= 8, "a label is eight characters at most: " + text
+    return [FONT14[c] for c in text] + [0] * (8 - len(text))
+
+
 THRESHOLD = 4096          # a keyword must beat silence and unknown by this much (in score units);
                           # load_layers replaces it with the one saved with the weights
 
@@ -65,13 +102,30 @@ def layout(layers):
     return out, ram, flash
 
 
-def flash_image(layers, threshold=None, actions=None):
+def pixel_levels(brightness=32, balance=(100, 100, 100)):
+    """Header bytes 5..7: one brightness (0..255) and, per color, a percentage
+    of it (red, green, blue), for pixels whose colors are not equally bright."""
+    return [max(0, min(255, int(round(brightness * p / 100.0)))) for p in balance]
+
+
+# the pixels' colors as (red, green, blue), each 0..3: red, green, blue, yellow, white
+PALETTE = [(3, 0, 0), (0, 3, 0), (0, 0, 3), (3, 2, 0), (3, 3, 3)]
+
+
+def flash_image(layers, threshold=None, actions=None, labels=None, config=0, brightness=32, balance=(100, 100, 100), palette=None):
+    """The 64 KB a bank of the flash holds.  labels: a string per class (the
+    color words' by default); config: CFG_* bits added together; brightness
+    and balance: see pixel_levels; palette: five (red, green, blue), each 0..3."""
+    pal = [r | g << 2 | b << 4 for r, g, b in (PALETTE if palette is None else palette)]
+    assert len(pal) == 5
     ncls = layers[-1][0].shape[0]
     assert 3 <= ncls <= MAX_CLASSES
     actions = list(COLOUR_ACTIONS if actions is None else actions)
     actions = (actions + [0] * MAX_CLASSES)[:MAX_CLASSES]
+    labels = (list(LABELS if labels is None else labels) + [""] * MAX_CLASSES)[:MAX_CLASSES]
     thr = THRESHOLD if threshold is None else int(threshold)
-    img = bytearray(thr.to_bytes(3, "little") + bytes([ncls - 1]) + bytes(12) + bytes(actions))
+    cfg = (0xA0 | int(config)) if config else 0
+    img = bytearray(thr.to_bytes(3, "little") + bytes([ncls - 1, cfg] + pixel_levels(brightness, balance) + pal) + bytes(3) + bytes(actions))
     assert len(img) == HEADER
     for (w, b, s, d) in layers:
         co, ci, k = w.shape
@@ -79,7 +133,51 @@ def flash_image(layers, threshold=None, actions=None):
             img += int(b[o]).to_bytes(2, "little", signed=True)
             for j in range(k):
                 img += bytes(int(v) & 0xFF for v in w[o, :, j])
+    assert len(img) <= LABEL_BASE, "the weights run into the labels"
+    img += bytes([0xFF]) * (LABEL_BASE - len(img))
+    for text in labels:
+        for p in label_patterns(text):
+            img += bytes([p & 0xFF, p >> 8])
     return bytes(img)
+
+
+class Display:
+    """What tv_display shows for the word last accepted, frame by frame."""
+    T_HOLD, T_STEP = 40, 15
+
+    def __init__(self, labels=None):
+        labels = (list(LABELS if labels is None else labels) + [""] * MAX_CLASSES)[:MAX_CLASSES]
+        self.pats = [label_patterns(t) for t in labels]
+        self.ch, self.len, self.pos, self.tmr = [0] * 8, 0, 0, 0
+
+    def load(self, k):
+        self.ch = list(self.pats[k])
+        self.len = max([i + 1 for i in range(8) if self.ch[i]] or [0])
+        self.pos, self.tmr = 0, self.T_HOLD
+
+    def tick(self):
+        if self.len <= 4:
+            return
+        if self.tmr:
+            self.tmr -= 1
+        elif self.pos == self.len - 4:
+            self.pos, self.tmr = 0, self.T_HOLD
+        else:
+            self.pos += 1
+            self.tmr = self.T_HOLD if self.pos == self.len - 4 else self.T_STEP
+
+    def window(self):
+        return self.ch[self.pos:self.pos + 4]
+
+
+def pixel_frame(leds, levels=(32, 32, 32), palette=None):
+    """The 15 bytes tv_pixels sends for the five LEDs: green, red, blue per pixel."""
+    part = lambda level, n: [0, level >> 2, level >> 1, level][n]
+    grb = [(part(levels[1], g), part(levels[0], r), part(levels[2], b)) for r, g, b in (PALETTE if palette is None else palette)]
+    out = []
+    for i in range(5):
+        out += list(grb[i]) if leds >> i & 1 else [0, 0, 0]
+    return out
 
 
 def params_vh(layers):
@@ -183,7 +281,9 @@ if __name__ == "__main__":
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
     lay, ram, flash = layout(layers)
     open(os.path.join(root, "src", "net_params.vh"), "w").write(params_vh(layers))
-    img = flash_image(layers)
+    opt = dict((a[2:].split("=") + ["1"])[:2] for a in sys.argv[2:] if a.startswith("--"))
+    img = flash_image(layers, config=int(opt.get("config", 0)), brightness=int(opt.get("bright", 32)),
+                      balance=tuple(int(v) for v in opt.get("balance", "100,100,100").split(",")))
     print("threshold %d, %d classes" % (THRESHOLD, layers[-1][0].shape[0]))
     open(os.path.join(root, "test", "flash.hex"), "w").write("\n".join("%02x" % v for v in img) + "\n")
     open(os.path.join(root, "test", "flash.bin"), "wb").write(img)

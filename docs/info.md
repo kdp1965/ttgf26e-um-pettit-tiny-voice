@@ -1,13 +1,13 @@
-## How it works
+## Teaching Tiny Tapeout to listen
 
-Tiny Voice is a keyword spotter. It listens to an I2S microphone and says which of a small
-set of words it heard, by lighting LEDs or by putting the word's class number on its outputs.
+Tiny Voice is a keyword spotter. It listens to an I2S microphone and indicates which of a small
+set of words it heard, either by lighting LEDs or by putting the word's class number on its outputs.
 With the weights in this repository the words are **red, green, blue, yellow, white, on** and
-**off**: a colour turns its LED on, "on" lights all five, "off" turns them all off.
+**off**: a color turns its LED on, "on" lights all five, "off" turns them all off.
 
 ![Block diagram](tv_system.png)
 
-Three stages, all in integer arithmetic:
+The classifier is three stages, all in integer arithmetic:
 
 1. **Front end.** The chip drives the microphone's clocks and takes 16 kHz samples. Sixteen
    two-pole band-pass filters (200 Hz to 6 kHz) run on every sample, and every 20 ms the
@@ -18,18 +18,22 @@ Three stages, all in integer arithmetic:
 3. **Decision.** Each class has a running score, `s = s - s/4 + new score`. A word is accepted
    when its score beats "silence" and "unknown" by more than a threshold, once per utterance.
 
-The 1 KB RAM is one 1024 x 8 SRAM macro (Open Circuit Design's 3.3 V library for gf180mcu). It holds the network's column
-history (880 bytes) and the state of the 16 filters (144 bytes).
+The design uses a 1 KB RAM (a single 1024 x 8 SRAM macro ... Open Circuit Design's 3.3 V library for gf180mcu).
+It holds the network's column history (880 bytes) and the state of the 16 filters (144 bytes).
 
-Nothing in the chip knows which words it listens for. The flash starts with a 32-byte header
-(the threshold, the number of classes, up to 16, and what accepting each class does to the
-LEDs) followed by about 53 KB of weights. A different word set is a different flash image:
+Nothing in the chip knows which words it listens for ... that is all baked into the weights in the flash.
+The flash starts with a 32-byte header (the threshold, the number of classes, up to 16, and what accepting each
+class does to the LEDs) followed by about 53 KB of weights. A different word set is a different flash image:
 `tv/`, `train_stream.py` and `tv/hw.py` in the repository are the training code, and the
 README describes the flash format.
 
 With the current weights, trained on public recordings, the reference model hears about three
-words in four spoken at a natural pace by speakers it was not trained on. Recordings through
-the real microphone should improve that.
+words in four spoken at a natural pace by speakers it was not trained on.  Recordings through
+the real microphone should improve that.  The plan is to create a custom PMOD containing the 
+MSM261S4030H0 I2S microphone, flash (the same one on the normal QSPI PMOD) and 5 LEDs, one of each color.
+
+The input to Tiny Voice can also be achieved by streaming to the design from your laptop microphone
+through the RP2350 (this has been tested on FPGA and a Macbook Pro).
 
 ## How to test
 
@@ -60,6 +64,7 @@ sequence back. Each round the sequence is one color longer, up to 31.
   (`[5]`), white (`[6]`). Green is not in the game.
 - Say "on" to start. `uo_out[7]` is the tone, a square wave for a piezo buzzer or a small
   amplifier (red 310 Hz, blue 209 Hz, yellow 252 Hz, white 415 Hz).
+- The same color can come twice in a row.
 - After the sequence there is 0.6 s of silence; then say the colors. The LED of each color
   that was heard flashes. **Wait for the flash before saying the next color**: a word the
   chip did not hear costs nothing and can be said again, but if it misses one and hears the
@@ -71,6 +76,34 @@ sequence back. Each round the sequence is one color longer, up to 31.
 The game reads the LED actions in the flash header, not the words, so other word sets play
 it too: a class that turns on exactly one of LEDs 0, 2, 3, 4 is a color, one that shows all
 five is "start", one that shows none is "stop".
+
+### A board of its own: display and pixels (flash header byte 4)
+
+With the standard QSPI PMOD the pins are as in the tables above. Three bits in the flash
+header move things for a board made for this design. They are off unless the byte has `Ah`
+in its high half, so an erased flash or an older image changes nothing.
+
+| Bit | What changes |
+|---|---|
+| 0 | `uio[6]` and `uio[7]` become I2C SCL and SDA (open drain, 100 kHz) to an HT16K33 with four 14-segment characters at address 70h, such as Adafruit's alphanumeric backpack |
+| 1 | `uo_out[2]` becomes the data line of five WS2812 pixels |
+| 2 | the debug stream moves to `uo_out[3]`, so `uo_out[7]` keeps the strobe or the game's tone |
+
+**Do not set bit 0 with the standard QSPI PMOD.** Its two RAM chips are selected by
+`uio[6]` and `uio[7]`, and they disturb the flash when those pins move.
+
+**The display** shows the word just heard. The words' spellings are in the flash, at FF00h,
+already as segment patterns, so the chip has no font and any word set brings its own labels.
+A word longer than four characters scrolls: it rests 0.8 s, moves a character every 0.3 s,
+rests at its end and starts again. In game mode the display shows the best score since reset
+on the left, with a decimal point, and the current game's score on the right.
+
+**The pixels** show the five LEDs, pixel n for LED n, each in the color the header gives it:
+with the color words red, green, blue, yellow and white. The header also has the level of
+red, green and blue, which sets the brightness and corrects the balance between the three.
+`tv/hw.py` takes one brightness and a percentage per color:
+`flash_image(layers, config=3, brightness=40, balance=(100, 60, 80))`. WS2812 pixels on 5 V
+need a level shifter on the data line; from 3.3 V they do not.
 
 ### The debug stream (`ui_in[5]` high)
 

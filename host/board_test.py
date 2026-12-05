@@ -19,6 +19,9 @@ DO_FLASH = True
 GAIN = 0                             # the design's microphone gain setting, ui_in[3:2]
 BANK = 0                             # which 64 KB of the flash holds the image, ui_in[7:6]
 DEBUG = 0                            # 1: capture the debug stream from uo_out[7], ui_in[5]
+CFG = 0                              # the flash header's configuration: 1 capture the I2C display's
+                                     # lines (uio[7:6]), 2 the pixels' data (uo_out[2]), 4 the debug
+                                     # stream is on uo_out[3]
 
 DemoboardDetect.probe()
 tt = DemoBoard()
@@ -98,6 +101,44 @@ def uart_rx():
     push(block)
 
 
+# The display's I2C lines: SCL and SDA (in that order from in_base) at
+# every rise of SCL, 16 pairs to a word.
+@rp2.asm_pio(in_shiftdir=rp2.PIO.SHIFT_LEFT, autopush=True, push_thresh=32)
+def i2c_sniff():
+    wait(0, pin, 0)
+    wait(1, pin, 0)
+    in_(pins, 2)
+
+
+# The pixels' data: the level about 0.55 us after every rise (run at 8 MHz):
+# a 0 is high for 0.3 us and a 1 for 0.8.  A pixel's 24 bits to a word.
+@rp2.asm_pio(in_shiftdir=rp2.PIO.SHIFT_LEFT, autopush=True, push_thresh=24)
+def ws_sniff():
+    wait(0, pin, 0)
+    wait(1, pin, 0)           [3]
+    in_(pins, 1)
+
+
+def capture(sm, n, addr, dreq, words):
+    """A state machine's pushes into memory by DMA: returns (buffer, channel)."""
+    buf = bytearray(4 * words)
+    d = rp2.DMA()
+    machine.mem32[0x50000464] = 1 << d.channel
+    d.config(read=addr, write=buf, count=words, ctrl=d.pack_ctrl(size=2, inc_read=False, inc_write=True, treq_sel=dreq), trigger=True)
+    sm.active(1)
+    return buf, d
+
+
+def captured(sm, buf, d, tag):
+    sm.active(0)
+    n = len(buf) - 4 * (d.count & 0x0fffffff)
+    d.active(0)
+    machine.mem32[0x50000464] = 1 << d.channel
+    d.close()
+    for a in range(0, n, 32):
+        print(tag, "".join("%02x" % b for b in buf[a:min(n, a + 32)]))
+
+
 def play(path):
     getattr(tt.shuttle, NAME).enable()
     tt.clock_project_PWM(16384000)
@@ -114,7 +155,7 @@ def play(path):
     if DEBUG:
         # a bit of the stream is 142 of the design's clocks; the bytes go
         # from the PIO's FIFO (PIO1 RXF1, top byte; DREQ 13) to memory by DMA
-        tx = Pin(G("uo_out7"), Pin.IN)
+        tx = Pin(G("uo_out3" if CFG & 4 else "uo_out7"), Pin.IN)
         rx = rp2.StateMachine(5, uart_rx, freq=8 * tt.auto_clocking_freq // 142, in_base=tx, jmp_pin=tx)
         ubuf = bytearray(32768)
         udma = rp2.DMA()
@@ -122,6 +163,12 @@ def play(path):
         udma.config(read=0x50300027, write=ubuf, count=len(ubuf),
                     ctrl=udma.pack_ctrl(size=0, inc_read=False, inc_write=True, treq_sel=13), trigger=True)
         rx.active(1)
+    if CFG & 1:
+        scl = Pin(G("uio6"), Pin.IN, Pin.PULL_UP)
+        Pin(G("uio7"), Pin.IN, Pin.PULL_UP)
+        i2c = capture(rp2.StateMachine(6, i2c_sniff, in_base=scl), 0, 0x50300028, 14, 4096)
+    if CFG & 2:
+        px = capture(rp2.StateMachine(7, ws_sniff, freq=8000000, in_base=Pin(G("uo_out2"), Pin.IN)), 0, 0x5030002c, 15, 4096)
     sm = rp2.StateMachine(4, mic, out_base=Pin(G("ui_in0")), in_base=Pin(G("uo_out0")))
     BLOCK = 16384
     f = open(path, "rb")
@@ -197,6 +244,10 @@ def play(path):
             udma.active(0)
             machine.mem32[0x50000464] = 1 << udma.channel
             udma.close()
+        if CFG & 1:
+            captured(rp2.StateMachine(6), i2c[0], i2c[1], "I")
+        if CFG & 2:
+            captured(rp2.StateMachine(7), px[0], px[1], "X")
         for i in range(8):
             Pin(G("ui_in%d" % i), Pin.IN)
     print("clock", tt.auto_clocking_freq if hasattr(tt, "auto_clocking_freq") else "?", "system", machine.freq())

@@ -20,11 +20,14 @@ module tb;
   integer game = 0;                    // ui_in[4]
   integer debug = 0;                   // ui_in[5]
   integer bank = 0;                    // ui_in[7:6]
+  integer cfg = 0;                     // what the flash header's configuration byte asks for
+                                       // (the testbench has to know which pins to read)
   initial begin
     if ($value$plusargs("gain=%d", gain)) ;
     if ($value$plusargs("game=%d", game)) ;
     if ($value$plusargs("debug=%d", debug)) ;
     if ($value$plusargs("bank=%d", bank)) ;
+    if ($value$plusargs("cfg=%d", cfg)) ;
   end
   reg sd = 1'b0;
   reg [3:0] fq = 4'h0;
@@ -105,28 +108,83 @@ module tb;
 `endif
     end
   end
+  // (pins that carry the debug stream or the pixels' data are left out
+  // here: those are decoded below)
+  wire dbg_on7 = debug[0] & ~cfg[2], dbg_on3 = debug[0] & cfg[2];
+  wire [5:0] uo_p = {uo[7] & ~dbg_on7, uo[6:4], uo[3] & ~dbg_on3, uo[2] & ~cfg[1]};
   always @(negedge clk) begin
     cyc = cyc + 1;
-    // (with the debug stream on, uo_out[7] is the stream: it is decoded below)
-    if (rst_n && {uo[7] & ~debug[0], uo[6:2]} !== uo_d) begin
-      $fdisplay(fp, "P %0d %b", cyc, {uo[7] & ~debug[0], uo[6:2]});
-      uo_d = {uo[7] & ~debug[0], uo[6:2]};
+    if (rst_n && uo_p !== uo_d) begin
+      $fdisplay(fp, "P %0d %b", cyc, uo_p);
+      uo_d = uo_p;
     end
   end
 
+  // ---- the display: an I2C slave that takes anything.  Every transaction
+  // must be to address 70h; the three commands must be the HT16K33's
+  // oscillator on, display on and brightness; the four characters go to
+  // disp.txt whenever they are not what they were ----
+  wire scl = uio_oe[6] ? uio_out[6] : 1'b1;      // open drain, pulled up
+  wire sda = uio_oe[7] ? uio_out[7] : 1'b1;
+  integer fdp, ibits = 0, ibytes = 0, ix;
+  reg i_on = 1'b0;
+  reg [7:0] ibyte, ibuf [0:15];
+  reg [63:0] shown = 64'hx, now_shown;
+  initial fdp = $fopen("disp.txt", "w");
+  always @(negedge sda) if (scl && cfg[0] && rst_n) begin i_on = 1'b1; ibits = 0; ibytes = 0; end
+  always @(posedge scl) if (i_on) begin
+    if (ibits < 8) ibyte = {ibyte[6:0], sda};
+    else if (sda !== 1'b1) $fdisplay(fdp, "ERROR: the acknowledge bit was driven");
+    ibits = ibits + 1;
+    if (ibits == 9) begin ibuf[ibytes] = ibyte; ibytes = ibytes + 1; ibits = 0; end
+  end
+  always @(posedge sda) if (scl && i_on) begin
+    i_on = 1'b0;
+    if (ibuf[0] !== 8'hE0 || ibits != 1)      // (SCL rises once more for the stop)
+       $fdisplay(fdp, "ERROR: address %h, %0d bits over", ibuf[0], ibits - 1);
+    else if (ibytes == 2) begin
+      if (ibuf[1] !== 8'h21 && ibuf[1] !== 8'h81 && ibuf[1] !== 8'hEF) $fdisplay(fdp, "ERROR: command %h", ibuf[1]);
+    end else if (ibytes == 10 && ibuf[1] === 8'h00) begin
+      for (ix = 0; ix < 4; ix = ix + 1) now_shown[63 - 16*ix -: 16] = {ibuf[3 + 2*ix], ibuf[2 + 2*ix]};
+      if (now_shown !== shown) $fdisplay(fdp, "%h", now_shown);
+      shown = now_shown;
+    end else $fdisplay(fdp, "ERROR: a transaction of %0d bytes", ibytes);
+  end
+
+  // ---- the pixels: 120 bits on uo_out[2], high for 5 clocks (0) or 13 (1),
+  // 20 clocks apart; the 15 bytes go to pix.txt whenever they change ----
+  integer fpx, p_up = 0, p_n = 0, p_last = 0;
+  reg [119:0] p_sh, p_shown = 120'hx;
+  initial fpx = $fopen("pix.txt", "w");
+  always @(posedge uo[2]) if (cfg[1] && rst_n) begin
+    if (p_n != 0 && cyc - p_up != 20) begin
+      // a gap: the frame before is complete
+      if (p_n != 120) $fdisplay(fpx, "ERROR: a frame of %0d bits", p_n);
+      else if (p_sh !== p_shown) begin $fdisplay(fpx, "%h", p_sh); p_shown = p_sh; end
+      p_n = 0;
+    end
+    p_up = cyc;
+  end
+  always @(negedge uo[2]) if (cfg[1] && rst_n) begin
+    if (cyc - p_up != 5 && cyc - p_up != 13) $fdisplay(fpx, "ERROR: high for %0d clocks", cyc - p_up);
+    p_sh = {p_sh[118:0], (cyc - p_up) > 9};
+    p_n = p_n + 1;
+  end
+
   // ---- the debug stream: 115200 baud, a bit is 142 clocks; every byte goes to uart.txt ----
+  wire utx = cfg[2] ? uo[3] : uo[7];
   integer fu, ub;
   reg [7:0] ubyte;
   initial begin
     fu = $fopen("uart.txt", "w");
     @(posedge rst_n);
     forever begin
-      @(negedge uo[7]);
+      @(negedge utx);
       if (debug && rst_n) begin
         repeat (71) @(negedge clk);                 // the middle of the start bit
         for (ub = 0; ub < 8; ub = ub + 1) begin
           repeat (142) @(negedge clk);
-          ubyte[ub] = uo[7];
+          ubyte[ub] = utx;
         end
         repeat (142) @(negedge clk);                // the stop bit
         $fdisplay(fu, "%02x", ubyte);
@@ -178,7 +236,7 @@ module tb;
 `ifndef GL_TEST
     $fclose(f);
 `endif
-    $fclose(fw); $fclose(fp); $fclose(fu);
+    $fclose(fw); $fclose(fp); $fclose(fu); $fclose(fdp); $fclose(fpx);
     $finish;
   end
 endmodule

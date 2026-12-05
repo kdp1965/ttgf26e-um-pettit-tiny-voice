@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""fpga_test.py [WEIGHTS.npz] [--port=/dev/cu.usbmodem...] [--gap=1.2] [--seed=5] [--gain=0] [--bank=0] [--thr=N] [--debug] [--noflash]
+"""fpga_test.py [WEIGHTS.npz] [--port=/dev/cu.usbmodem...] [--gap=1.2] [--seed=5] [--gain=0] [--bank=0] [--thr=N] [--debug] [--cfg=N] [--bright=32] [--balance=R,G,B] [--noflash]
 
 Tiny Voice on the Tiny Tapeout FPGA breakout, with no microphone: the board's
 RP2350 programs the QSPI PMOD's flash with the weights and then plays test-set
@@ -11,7 +11,11 @@ and the design's gain pins are set to make up for it.  --bank=N puts the
 image in the Nth 64 KB of the flash and selects it with ui_in[7:6]; --thr=N
 gives that image another threshold (so two banks can be told apart).
 --debug turns the debug stream on (ui_in[5]), captures it from uo_out[7] and
-compares every byte with the stream the reference model would send.  Needs the bitstream (make -C fpga), mpremote, and the datasets."""
+compares every byte with the stream the reference model would send.
+--cfg=N sets the flash header's configuration: 1 the I2C display (the board
+records the two lines and what the display would show is compared), 2 the
+WS2812 pixels (recorded and compared too; --bright and --balance, three
+percentages, set their levels), 4 the debug stream on uo_out[3].  Needs the bitstream (make -C fpga), mpremote, and the datasets."""
 import os, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(here, ".."))
@@ -26,12 +30,14 @@ port = port if port.startswith("/") else "/dev/" + port
 gap, seed, gain = float(opt.get("gap", 1.2)), int(opt.get("seed", 5)), int(opt.get("gain", 0))
 bank, debug = int(opt.get("bank", 0)), int("debug" in opt)
 thr = int(opt["thr"]) if "thr" in opt else None
+cfg, bright = int(opt.get("cfg", 0)), int(opt.get("bright", 32))
+balance = tuple(int(v) for v in opt.get("balance", "100,100,100").split(","))
 build = os.path.join(here, "build")
 os.makedirs(build, exist_ok=True)
 
 # ---- the flash image and the speech ----
 layers = hw.load_layers(weights)
-open(os.path.join(build, "flash.bin"), "wb").write(hw.flash_image(layers, thr))
+open(os.path.join(build, "flash.bin"), "wb").write(hw.flash_image(layers, thr, config=cfg, brightness=bright, balance=balance))
 d = np.load(os.path.join(data.CACHE, "audio_test.npz"))
 rng = np.random.default_rng(seed)
 order = rng.permutation(np.arange(2, 9))
@@ -54,13 +60,29 @@ feats = frontend.features(np.concatenate([[0], x])[None, :])[0]
 ref = hw.Stream(layers, thr)
 expect = []
 uart = []                # the debug stream: a packet per frame, and one per decision
+disp = hw.Display()
+dexp, pexp = [], []      # what the display shows and what the pixels are sent, when they change
+on_from = None           # the first frame with the configuration read from the flash
 for f, fr in enumerate(feats):
+    disp.tick()
+    if on_from is not None:
+        if (f - on_from) % 4 == 3:
+            line = "".join("%04x" % p for p in disp.window())
+            if not dexp or dexp[-1] != line:
+                dexp.append(line)
+        line = "".join("%02x" % b for b in hw.pixel_frame(ref.leds, hw.pixel_levels(bright, balance)))
+        if not pexp or pexp[-1] != line:
+            pexp.append(line)
     uart += [0xF0] + [int(v) for v in fr]
     n0 = len(ref.log)
     ref.frame(fr)
     for it in ref.log[n0:]:
         if it[0] != "S":
             continue
+        if on_from is None:
+            on_from = f + 1
+        if it[2]:
+            disp.load(it[2])
         if it[2]:
             expect.append(((f + 1) * 20, it[2]))
         uart += [0xF1, len(it[1])]
@@ -84,7 +106,7 @@ for src, dst in ((os.path.join(here, "..", "fpga", "build", "tt_um_pettit_tiny_v
 script = open(os.path.join(here, "board_test.py")).read()
 if "noflash" in opt:
     script = script.replace("DO_FLASH = True", "DO_FLASH = False")
-script = script.replace("GAIN = 0 ", "GAIN = %d " % gain).replace("BANK = 0 ", "BANK = %d " % bank).replace("DEBUG = 0 ", "DEBUG = %d " % debug)
+script = script.replace("GAIN = 0 ", "GAIN = %d " % gain).replace("BANK = 0 ", "BANK = %d " % bank).replace("DEBUG = 0 ", "DEBUG = %d " % debug).replace("CFG = 0 ", "CFG = %d " % cfg)
 open(os.path.join(build, "board_run.py"), "w").write(script)
 r = mp("run", os.path.join(build, "board_run.py"), timeout=180)
 out = r.stdout + r.stderr
@@ -96,6 +118,62 @@ print("FPGA:     ", " ".join("%s@%.2fs" % (data.CLASSES[c] if c < len(data.CLASS
 if "DONE" not in out:
     print(out[-1500:])
     sys.exit("the board script did not finish")
+fail = False
+if cfg & 1:
+    # SDA at every rise of SCL: per transaction the address and a second
+    # byte (9 bits each, the ninth the acknowledge, which nothing drives),
+    # eight more bytes if the second was 00h, and one more rise for the stop
+    raw = bytes.fromhex("".join(l[2:] for l in out.split("\n") if l.startswith("I ")))
+    words = [int.from_bytes(raw[i:i + 4], "little") for i in range(0, len(raw), 4)]
+    bits = [(w >> (31 - 2 * k)) & 1 for w in words for k in range(16)]
+    dgot, i, bad, ntx = [], 0, 0, 0
+    def byte():
+        global i
+        v = int("".join(str(b) for b in bits[i:i + 8]), 2)
+        ack = bits[i + 8]
+        i += 9
+        return v, ack
+    while i + 19 <= len(bits):
+        a, k1 = byte()
+        c, k2 = byte()
+        data = []
+        if c == 0x00:
+            if i + 73 > len(bits):
+                break
+            data = [byte()[0] for _ in range(8)]
+        stop = bits[i]
+        i += 1
+        ntx += 1
+        if a != 0xE0 or stop != 0 or (c != 0 and c not in (0x21, 0x81, 0xEF)):
+            bad += 1
+            continue
+        if data:
+            line = "".join("%02x%02x" % (data[2 * j + 1], data[2 * j]) for j in range(4))
+            if not dgot or dgot[-1] != line:
+                dgot.append(line)
+    back = dict((v, k) for k, v in hw.FONT14.items())
+    text = lambda line: "".join(back.get(int(line[j:j + 4], 16), "?") for j in range(0, 16, 4))
+    ok = bad == 0 and dgot[:len(dexp)] == dexp and len(dgot) <= len(dexp) + 2
+    print("display: %d I2C transactions, %d malformed; shown: %s" % (ntx, bad, " | ".join(text(l) for l in dgot)))
+    print("         %s" % ("THE SAME as the reference (%d changes)" % len(dexp) if ok else "DIFFERENT; expected: " + " | ".join(text(l) for l in dexp)))
+    fail |= not ok
+if cfg & 2:
+    raw = bytes.fromhex("".join(l[2:] for l in out.split("\n") if l.startswith("X ")))
+    words = [int.from_bytes(raw[i:i + 4], "little") & 0xFFFFFF for i in range(0, len(raw), 4)]
+    pgot = []
+    for i in range(0, len(words) - 4, 5):
+        line = "".join("%06x" % w for w in words[i:i + 5])
+        if not pgot or pgot[-1] != line:
+            pgot.append(line)
+    ok = pgot[:len(pexp)] == pexp and len(pgot) <= len(pexp) + 2
+    print("pixels:  %d frames of 5 pixels; %s" % (len(words) // 5, "THE SAME as the reference (%d changes)" % len(pexp) if ok else "DIFFERENT"))
+    if not ok:
+        print("  got     ", pgot[:8], "\n  expected", pexp[:8])
+    else:
+        print("         green-red-blue per pixel, as they change: " + " ".join(pexp[:6]))
+    fail |= not ok
+if cfg & 4 and on_from is not None:
+    uart = uart[17 * on_from:]       # before the configuration is read the stream is on uo_out[7]
 if debug:
     ugot = list(bytes.fromhex("".join(l[2:] for l in out.split("\n") if l.startswith("U "))))
     n = min(len(ugot), len(uart))
@@ -106,7 +184,10 @@ if debug:
         a = max(0, bad[0] - 20)
         print("  got     ", " ".join("%02x" % v for v in ugot[a:a + 60]))
         print("  expected", " ".join("%02x" % v for v in uart[a:a + 60]))
-    sys.exit(0 if not bad and n >= len(uart) - 40 else 1)
+    sys.exit(0 if not bad and n >= len(uart) - 40 and not fail else 1)
+if cfg & 6:
+    # the class number's pins carry the pixels' data or the stream
+    sys.exit(1 if fail else 0)
 same = [c for _, c in got] == [c for _, c in expect]
 late = max([abs(a[0] - b[0]) for a, b in zip(got, expect)] or [0])
 print("SAME words in the same order as the reference (%d), largest time difference %d ms" % (len(got), late) if same else "DIFFERENT from the reference")

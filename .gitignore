@@ -24,3 +24,6 @@ test/gl*.log
 *.swp
 test/uart.txt
 test/game.vvp
+test/disp.txt
+test/pix.txt
+test/display.vvp

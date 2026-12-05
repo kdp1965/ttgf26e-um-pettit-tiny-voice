@@ -16,6 +16,8 @@ project:
     - "tv_ram.v"
     - "tv_game.v"
     - "tv_debug.v"
+    - "tv_display.v"
+    - "tv_pixels.v"
 pinout:
   ui[0]: "MIC_SD"
   ui[1]: "OUT_MODE (0 LEDs, 1 class number)"
@@ -27,8 +29,8 @@ pinout:
   ui[7]: "WEIGHT_BANK1"
   uo[0]: "MIC_SCK"
   uo[1]: "MIC_WS"
-  uo[2]: "LED0 (red) or CLASS0"
-  uo[3]: "LED1 (green) or CLASS1"
+  uo[2]: "LED0 (red) or CLASS0; WS2812 data if the flash says so"
+  uo[3]: "LED1 (green) or CLASS1; debug stream if the flash says so"
   uo[4]: "LED2 (blue) or CLASS2"
   uo[5]: "LED3 (yellow) or CLASS3"
   uo[6]: "LED4 (white) or CLASS_VALID"
@@ -39,6 +41,6 @@ pinout:
   uio[3]: "FLASH_SCK"
   uio[4]: "FLASH_D2"
   uio[5]: "FLASH_D3"
-  uio[6]: "RAM_A_CS (high)"
-  uio[7]: "RAM_B_CS (high)"
+  uio[6]: "RAM_A_CS (high); I2C SCL to a display if the flash says so"
+  uio[7]: "RAM_B_CS (high); I2C SDA to a display if the flash says so"
 yaml_version: 6

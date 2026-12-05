@@ -16,11 +16,14 @@
 // only in the clock before a flash byte arrives, to read an input, and when
 // it writes an output; the front end has every other clock.
 //
-// The flash starts with a header (see tv/hw.py): the threshold and the number
-// of classes, read again every time the last layer is about to run, and one
-// byte per class saying what accepting that class does to the LEDs, read when
-// a word is accepted.  So the word set, the threshold and what the LEDs do
-// all come with the weights; nothing here knows the words.
+// The flash starts with a header (see tv/hw.py): the threshold, the number
+// of classes and a configuration byte, read again every time the last layer
+// is about to run, and one byte per class saying what accepting that class
+// does to the LEDs, read when a word is accepted.  After that byte the
+// word's label (16 bytes at FF00h + 16 * class: what a display shows for it)
+// is read and passed on.  So the word set, the threshold, what the LEDs do
+// and what the display says all come with the weights; nothing here knows
+// the words.
 //
 // Layer geometry (inputs, outputs, kernel, stride, where each layer's input
 // lives in the RAM and its weights in the flash) comes from net_params.vh,
@@ -60,6 +63,22 @@ module tv_engine (
     output reg  [1:0]  act_op,        // 0 turn on, 1 turn off, 2 show exactly, 3 toggle
     output reg  [4:0]  act_mask,      // which LEDs
 
+    // From the flash header's configuration byte (0 until it has been read)
+    output reg  [2:0]  cfg,           // [0] display on uio[7:6], [1] pixels on uo_out[2],
+                                      // [2] debug stream on uo_out[3]
+    output reg  [7:0]  lvl_r,         // how bright the pixels' red, green and blue are
+    output reg  [7:0]  lvl_g,         // (header bytes 5, 6, 7)
+    output reg  [7:0]  lvl_b,
+    output reg  [29:0] pal,           // the color of each of the five pixels, six bits each:
+                                      // [1:0] red, [3:2] green, [5:4] blue, as 0 off,
+                                      // 1 a quarter, 2 half, 3 all of that color's level
+                                      // (header bytes 8 to 12)
+
+    // The accepted word's label, for the display: 16 bytes, one at a time
+    output reg         lbl_start,     // one clock: a label follows
+    output reg         lbl_valid,     // one clock: lbl_data is its next byte
+    output reg  [7:0]  lbl_data,
+
     // For the debug stream
     output reg         decided,       // one clock: a decision is complete; leds and lastk are final
     output reg  [3:0]  ncls_m1,       // the number of classes, minus one (from the flash header)
@@ -75,29 +94,31 @@ module tv_engine (
   // ---------------------------------------------------------------------
   // States.  The numbers are fixed: the testbench names some of them.
   // ---------------------------------------------------------------------
-  localparam S_IDLE   = 4'd0;    // wait for the next frame
-  localparam S_CHECK  = 4'd1;    // does layer L run for this column?
-  localparam S_START  = 4'd2;    // start the flash read at layer L's weights
-  localparam S_BIAS0  = 4'd3;    // low byte of an output's bias
-  localparam S_BIAS1  = 4'd4;    // high byte of the bias: acc starts from it
-  localparam S_W      = 4'd5;    // one weight per flash byte
-  localparam S_OUT    = 4'd6;    // the output is complete
-  localparam S_FIN    = 4'd7;    // the layer is complete
-  localparam S_ADV    = 4'd8;    // go on to the next layer
-  localparam S_DECIDE = 4'd9;    // compare the scores with the threshold
-  localparam S_WAIT   = 4'd10;   // the last product of an output is being added
-  localparam S_HDR    = 4'd11;   // start the flash read at the header
-  localparam S_HDRB   = 4'd12;   // the header's four bytes
-  localparam S_ACT    = 4'd13;   // start the flash read at a class's LED action
-  localparam S_ACTB   = 4'd14;   // the LED action byte
-  localparam S_CMP    = 4'd15;   // compare the score just updated
+  localparam S_IDLE   = 5'd0;    // wait for the next frame
+  localparam S_CHECK  = 5'd1;    // does layer L run for this column?
+  localparam S_START  = 5'd2;    // start the flash read at layer L's weights
+  localparam S_BIAS0  = 5'd3;    // low byte of an output's bias
+  localparam S_BIAS1  = 5'd4;    // high byte of the bias: acc starts from it
+  localparam S_W      = 5'd5;    // one weight per flash byte
+  localparam S_OUT    = 5'd6;    // the output is complete
+  localparam S_FIN    = 5'd7;    // the layer is complete
+  localparam S_ADV    = 5'd8;    // go on to the next layer
+  localparam S_DECIDE = 5'd9;    // compare the scores with the threshold
+  localparam S_WAIT   = 5'd10;   // the last product of an output is being added
+  localparam S_HDR    = 5'd11;   // start the flash read at the header
+  localparam S_HDRB   = 5'd12;   // the header's four bytes
+  localparam S_ACT    = 5'd13;   // start the flash read at a class's LED action
+  localparam S_ACTB   = 5'd14;   // the LED action byte
+  localparam S_CMP    = 5'd15;   // compare the score just updated
+  localparam S_LBL    = 5'd16;   // start the flash read at the accepted class's label
+  localparam S_LBLB   = 5'd17;   // the label's 16 bytes
 
   // ---------------------------------------------------------------------
   // Registers
   // ---------------------------------------------------------------------
 
   // Where the engine is
-  reg        [3:0]  st;               // state
+  reg        [4:0]  st;               // state
   reg        [2:0]  L;                // layer in hand
   reg        [6:0]  o;                // output (channel) in hand
   reg        [6:0]  ch;               // input channel in hand
@@ -127,7 +148,8 @@ module tv_engine (
 
   // From the flash header
   reg        [23:0] thr;              // the threshold
-  reg        [1:0]  hb;               // which header byte is next
+  reg        [3:0]  hb;               // which header byte is next
+  reg        [3:0]  lc;               // which label byte is next
 
   // The scores are a ring of 16 that turns once per class, so that the one
   // in hand is always score[0]; after the last class it turns on (`rot`
@@ -228,6 +250,8 @@ module tv_engine (
     mac       <= 1'b0;
     act_valid <= 1'b0;
     decided   <= 1'b0;
+    lbl_start <= 1'b0;
+    lbl_valid <= 1'b0;
 
     // The pair registered in the last clock is added now
     if (mac) acc <= acc + {{7{prod[16]}}, prod};
@@ -241,6 +265,7 @@ module tv_engine (
       leds  <= 5'd0;
       armed <= 1'b1;
       lastk <= 4'd0;
+      cfg   <= 3'd0;
       for (i = 0; i < 8; i = i + 1) wp[i] <= 2'd0;
       for (i = 0; i < 16; i = i + 1) score[i] <= 24'sd0;
     end else begin
@@ -262,24 +287,37 @@ module tv_engine (
           end else st <= last_layer ? S_HDR : S_START;
         end
 
-        // Before the last layer: the threshold and the number of classes
+        // Before the last layer: the threshold, the number of classes, the
+        // configuration and the pixels' levels and colors (header bytes 0 to 12)
         S_HDR: begin
           f_start <= 1'b1;
           f_addr  <= 24'd0;
-          hb      <= 2'd0;
+          hb      <= 4'd0;
           st      <= S_HDRB;
         end
 
+        // The configuration byte counts only with Ah in its high half, so
+        // that an erased flash (FFh) and an old image (00h) both leave every
+        // pin as it was
         S_HDRB: if (f_valid) begin
-          hb <= hb + 2'd1;
+          hb <= hb + 4'd1;
           case (hb)
-            2'd0: thr[7:0]   <= f_data;
-            2'd1: thr[15:8]  <= f_data;
-            2'd2: thr[23:16] <= f_data;
+            4'd0:  thr[7:0]   <= f_data;
+            4'd1:  thr[15:8]  <= f_data;
+            4'd2:  thr[23:16] <= f_data;
+            4'd3:  ncls_m1    <= f_data[3:0];
+            4'd4:  cfg        <= (f_data[7:4] == 4'hA) ? f_data[2:0] : 3'd0;
+            4'd5:  lvl_r      <= f_data;
+            4'd6:  lvl_g      <= f_data;
+            4'd7:  lvl_b      <= f_data;
+            4'd8:  pal[5:0]   <= f_data[5:0];
+            4'd9:  pal[11:6]  <= f_data[5:0];
+            4'd10: pal[17:12] <= f_data[5:0];
+            4'd11: pal[23:18] <= f_data[5:0];
             default: begin
-              ncls_m1 <= f_data[3:0];
-              f_stop  <= 1'b1;
-              st      <= S_START;
+              pal[29:24] <= f_data[5:0];
+              f_stop     <= 1'b1;
+              st         <= S_START;
             end
           endcase
         end
@@ -424,9 +462,28 @@ module tv_engine (
           act_valid <= 1'b1;
           act_op    <= f_data[6:5];
           act_mask  <= f_data[4:0];
-          decided   <= 1'b1;
           f_stop    <= 1'b1;
-          st        <= S_IDLE;
+          st        <= S_LBL;
+        end
+
+        // The word's label: 16 bytes at FF00h + 16 * class
+        S_LBL: begin
+          f_start   <= 1'b1;
+          f_addr    <= {8'h00, 8'hFF, lastk, 4'h0};
+          lbl_start <= 1'b1;
+          lc        <= 4'd0;
+          st        <= S_LBLB;
+        end
+
+        S_LBLB: if (f_valid) begin
+          lbl_valid <= 1'b1;
+          lbl_data  <= f_data;
+          lc        <= lc + 4'd1;
+          if (lc == 4'd15) begin
+            decided <= 1'b1;
+            f_stop  <= 1'b1;
+            st      <= S_IDLE;
+          end
         end
 
         default: st <= S_IDLE;
