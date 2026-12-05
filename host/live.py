@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""live.py [--port=/dev/cu.usbmodem...] [--gain=1.0] [--leds] [--file=CLIP.raw] [--noreset]
+"""live.py [--port=/dev/cu.usbmodem...] [--gain=1.0] [--chipgain=0] [--leds] [--file=CLIP.raw] [--noreset]
 
 Say words to Tiny Voice on the FPGA breakout.  This computer's microphone is
 captured at 16 kHz and streamed over the board's USB serial port; the board's
@@ -9,7 +9,9 @@ design accepts is printed.  Ctrl-C stops.
 
 --leds       show the five LEDs on the board's display instead of the class
              number (the words are then printed from the LED pattern's change)
---gain=G     multiply the samples (the level meter should peak around -15 dB)
+--gain=G     multiply the samples on this computer (the level meter should
+             peak around -15 dB)
+--chipgain=N the design's own gain setting, ui_in[3:2]: 0 x1, 1 x4, 2 x16, 3 x64
 --file=F     stream a file of 16-bit little-endian 16 kHz samples instead of
              the microphone (a test of the path)
 
@@ -52,11 +54,13 @@ def mic():
     mov(pins, null)
     wrap()
 
-def run(mode):
+def run(mode, chipgain):
     tt.shuttle.tt_um_pettit_tiny_voice.enable()
     tt.clock_project_PWM(16384000)
     tt.reset_project(True)
     Pin(G("ui_in1"), Pin.OUT, value=mode)
+    Pin(G("ui_in2"), Pin.OUT, value=chipgain & 1)
+    Pin(G("ui_in3"), Pin.OUT, value=(chipgain >> 1) & 1)
     rp2.PIO(1).gpio_base(Pin(16))
     sm = rp2.StateMachine(4, mic, out_base=Pin(G("ui_in0")), in_base=Pin(G("uo_out0")))
     N = %d
@@ -124,7 +128,8 @@ def run(mode):
         abort()
         sm.active(0)
         dma[0].close(); dma[1].close()
-        Pin(G("ui_in0"), Pin.IN); Pin(G("ui_in1"), Pin.IN)
+        for n in ("ui_in0", "ui_in1", "ui_in2", "ui_in3"):
+            Pin(G(n), Pin.IN)
     sys.stdout.write("S %%d %%d %%d\n" %% tuple(stats))
     sys.stdout.write("DONE\n")
 ''' % BLOCK
@@ -201,7 +206,7 @@ def main():
             time.sleep(0.2)
         time.sleep(2.5)
         t = connect()
-    t.exec_raw_no_follow(BOARD + "\nrun(%d)\n" % (0 if leds_mode else 1))
+    t.exec_raw_no_follow(BOARD + "\nrun(%d, %d)\n" % (0 if leds_mode else 1, int(opt.get("chipgain", 0))))
     ser = t.serial
     print("loading the design...", flush=True)
     line, started, stop, peak, leds, sent = b"", False, False, 0.0, 0, 0

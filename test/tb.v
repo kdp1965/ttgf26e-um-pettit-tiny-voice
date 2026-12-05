@@ -9,9 +9,15 @@
 module tb;
   parameter NS = 16000;
   reg clk = 1'b0, rst_n = 1'b0;
+`ifdef GL_TEST
+  always #100 clk = ~clk;      // unit delays: slow enough for the deepest cone
+`else
   always #30 clk = ~clk;
+`endif
 
   wire [7:0] uo, uio_out, uio_oe;
+  integer gain = 0;                    // the ui_in[3:2] setting
+  initial if ($value$plusargs("gain=%d", gain)) ;
   reg sd = 1'b0;
   reg [3:0] fq = 4'h0;
   reg f_drive = 1'b0;
@@ -24,21 +30,23 @@ module tb;
 `ifdef GL_TEST
       .VPWR(VPWR), .VGND(VGND),
 `endif
-      .ui_in({7'b0, sd}), .uo_out(uo), .uio_in(uio_in), .uio_out(uio_out), .uio_oe(uio_oe),
+      .ui_in({4'b0, gain[1:0], 1'b0, sd}), .uo_out(uo), .uio_in(uio_in), .uio_out(uio_out), .uio_oe(uio_oe),
       .ena(1'b1), .clk(clk), .rst_n(rst_n)
   );
 
-  // ---- the microphone: 24-bit words, MSB first one SCK after WS falls ----
-  reg [15:0] smem[0:NS-1];
+  // ---- the microphone: 24-bit words, MSB first one SCK after WS falls (samples.hex) ----
+  reg [23:0] smem[0:NS-1];
+
   wire sck = uo[0], ws = uo[1];
   integer slot = 40, sn = -1;
   reg ws_d = 1'b0;      // the first sample period has no WS edge: the chip reads zero
   always @(negedge sck) begin
     #2;
-    if (!ws && ws_d) begin slot = 0; sn = sn + 1; end
+    if (!rst_n) begin slot = 40; sn = -1; ws_d = 1'b0; end      // nothing counts before the reset is released
+    else if (!ws && ws_d) begin slot = 0; sn = sn + 1; end
     else slot = slot + 1;
     ws_d = ws;
-    sd = (sn >= 0 && sn < NS && slot >= 1 && slot <= 16) ? smem[sn][16-slot] : 1'b0;
+    sd = (sn >= 0 && sn < NS && slot >= 1 && slot <= 24) ? smem[sn][24-slot] : 1'b0;
   end
 
   // ---- the flash: Fast Read Quad I/O (EBh) only ----
@@ -64,6 +72,51 @@ module tb;
     fhi = ~fhi;
   end
 
+  // ---- what both the RTL and the hardened netlist can show: every write to
+  // the RAM (W address data) and every change of the outputs (P clock uo_out[7:2]) ----
+  integer fw, fp, cyc = 0, seed, k;
+  reg [5:0] uo_d = 6'h3f;
+  reg live = 1'b0;
+  initial begin
+    fw = $fopen("ram_writes.txt", "w");
+    fp = $fopen("pins.txt", "w");
+    // Until the reset is released the netlist's flip-flops hold anything, so
+    // it may clock the microphone and write to the RAM.  The comparison
+    // starts at the release: the RAM's contents are set then (random with
+    // +raminit, as a real memory's are, otherwise zero) and writes are
+    // logged from then on.
+    @(posedge rst_n);
+    live = 1'b1;
+    if (!$value$plusargs("raminit=%d", seed)) seed = 0;
+    begin
+      for (k = 0; k < 1024; k = k + 1)
+`ifdef GL_TEST
+        dut.\ram.ram0 .mem[k] = seed ? $random(seed) : 8'h00;
+`else
+        dut.ram.mem[k] = seed ? $random(seed) : 8'h00;
+`endif
+    end
+  end
+  always @(negedge clk) begin
+    cyc = cyc + 1;
+    if (rst_n && uo[7:2] !== uo_d) begin $fdisplay(fp, "P %0d %b", cyc, uo[7:2]); uo_d = uo[7:2]; end
+  end
+`ifdef GL_TEST
+  always @(posedge dut.\ram.ram0 .CLK) if (live && !dut.\ram.ram0 .CEN && !dut.\ram.ram0 .GWEN) $fdisplay(fw, "W %0d %0d", dut.\ram.ram0 .A, dut.\ram.ram0 .D);
+`else
+  always @(posedge clk) if (live && dut.ram.en && dut.ram.we) $fdisplay(fw, "W %0d %0d", dut.ram.addr, dut.ram.wdata);
+`endif
+
+`ifndef GL_TEST
+  // the front end's pass over the 16 bands must be over before the next one starts
+  integer pass_len = 0, pass_max = 0;
+  always @(posedge clk) begin
+    if (dut.fe.st != 4'd0) pass_len = pass_len + 1;
+    else begin if (pass_len > pass_max) pass_max = pass_len; pass_len = 0; end
+    if (dut.fe.st != 4'd0 && dut.fe.ph == 10'd383) begin $display("ERROR: the front end's pass ran into the next sample"); $finish; end
+  end
+  final $display("longest front end pass: %0d clocks of 1024", pass_max);
+
   // ---- the trace ----
   integer f, j;
   reg dec_d = 1'b0, act_d = 1'b0;
@@ -81,15 +134,19 @@ module tb;
     if (dut.eng.st == 4'd14 && dut.eng.f_valid) act_d <= 1'b1;
     if (act_d) begin act_d <= 1'b0; $fdisplay(f, "D %0d %0d", dut.eng.leds, dut.eng.lastk); end
   end
+  initial f = $fopen("trace.txt", "w");
+`endif
 
   initial begin
     $readmemh("samples.hex", smem);
     $readmemh("flash.hex", fmem);
-    f = $fopen("trace.txt", "w");
     repeat (40) @(negedge clk);
     rst_n = 1'b1;
     repeat ((NS + 1) * 1024 + 300000) @(negedge clk);
+`ifndef GL_TEST
     $fclose(f);
+`endif
+    $fclose(fw); $fclose(fp);
     $finish;
   end
 endmodule

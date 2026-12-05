@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""fpga_test.py [WEIGHTS.npz] [--port=/dev/cu.usbmodem...] [--gap=1.2] [--seed=5] [--noflash]
+"""fpga_test.py [WEIGHTS.npz] [--port=/dev/cu.usbmodem...] [--gap=1.2] [--seed=5] [--gain=0] [--noflash]
 
 Tiny Voice on the Tiny Tapeout FPGA breakout, with no microphone: the board's
 RP2350 programs the QSPI PMOD's flash with the weights and then plays test-set
 speech into ui_in[0] as an I2S microphone would.  The words the FPGA accepts
 are compared with the ones the reference model (tv/hw.py) accepts for the same
-samples.  Needs the bitstream (make -C fpga), mpremote, and the datasets."""
+samples.  With --gain=N (1..3) the speech is sent 4, 16 or 64 times quieter
+and the design's gain pins are set to make up for it.  Needs the bitstream (make -C fpga), mpremote, and the datasets."""
 import os, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(here, ".."))
@@ -18,7 +19,7 @@ opt = dict((a[2:].split("=") + ["1"])[:2] for a in sys.argv[1:] if a.startswith(
 weights = args[0] if args else os.path.join(here, "..", "runs", "s64-multi", "weights.npz")
 port = opt.get("port") or sorted(p for p in os.listdir("/dev") if p.startswith("cu.usbmodem"))[0]
 port = port if port.startswith("/") else "/dev/" + port
-gap, seed = float(opt.get("gap", 1.2)), int(opt.get("seed", 5))
+gap, seed, gain = float(opt.get("gap", 1.2)), int(opt.get("seed", 5)), int(opt.get("gain", 0))
 build = os.path.join(here, "build")
 os.makedirs(build, exist_ok=True)
 
@@ -33,8 +34,10 @@ audio = rng.standard_normal(g * 7 + 24000) * 20
 for i, c in enumerate(order):
     clip = d["audio"][rng.choice(np.flatnonzero(d["label"] == c))].astype(np.float64)
     audio[i * g:i * g + 16000] += clip * (8000.0 / max(1.0, np.abs(clip).max()))
-x = np.clip(np.round(audio), -32768, 32767).astype(np.int64)
-u = (x & 0xFFFF).astype(np.uint16)
+# the 16 bits sent are the top of the microphone's 24-bit word
+w16 = np.clip(np.round(audio), -32768, 32767).astype(np.int64) >> (2 * gain)
+x = frontend.mic_sample(w16 << 8, gain)
+u = (w16 & 0xFFFF).astype(np.uint16)
 rev = np.zeros_like(u)
 for b in range(16):
     rev |= ((u >> b) & 1) << (15 - b)
@@ -48,6 +51,7 @@ for f, fr in enumerate(feats):
     n0 = len(ref.log)
     ref.frame(fr)
     expect += [((f + 1) * 20, it[2]) for it in ref.log[n0:] if it[0] == "S" and it[2]]
+print("gain setting %d: the words are sent with peaks near %.0f dBFS" % (gain, 20 * np.log10(8000 / 32768.0) - 12.04 * gain))
 print("spoken:   ", " ".join(data.CLASSES[c] for c in order), "(one every %.1f s)" % gap)
 print("reference:", " ".join("%s@%.2fs" % (data.CLASSES[c], t / 1000) for t, c in expect))
 
@@ -63,6 +67,7 @@ for src, dst in ((os.path.join(here, "..", "fpga", "build", "tt_um_pettit_tiny_v
 script = open(os.path.join(here, "board_test.py")).read()
 if "noflash" in opt:
     script = script.replace("DO_FLASH = True", "DO_FLASH = False")
+script = script.replace("GAIN = 0 ", "GAIN = %d " % gain)
 open(os.path.join(build, "board_run.py"), "w").write(script)
 r = mp("run", os.path.join(build, "board_run.py"), timeout=180)
 out = r.stdout + r.stderr

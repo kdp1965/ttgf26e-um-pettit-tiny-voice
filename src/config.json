@@ -1,5 +1,5 @@
 {
-  "//": "Tiny Voice in a 3x4 gf180mcu block with two 512 x 8 SRAM macros.",
+  "//": "Tiny Voice in a 3x4 gf180mcu block with one 1024 x 8 SRAM macro.",
   "PL_TARGET_DENSITY_PCT": 60,
   "CLOCK_PERIOD": 61,
   "CLOCK_PORT": "clk",
@@ -12,27 +12,26 @@
   "VERILOG_INCLUDE_DIRS": ["dir::."],
   "EXTRA_VERILOG_MODELS": ["dir::sram_blackbox.v"],
 
-  "//": "The macros sit side by side in the bottom left corner, turned so that their signal pins face the logic above.",
+  "//": "One 1024 x 8 SRAM (Open Circuit Design's 3.3 V library, in macros/) in the bottom left corner,",
+  "//": "turned so that its signal pins face the logic above it.",
   "MACROS": {
-    "gf180mcu_fd_ip_sram__sram512x8m8wm1": {
-      "gds": ["pdk_dir::libs.ref/gf180mcu_fd_ip_sram/gds/gf180mcu_fd_ip_sram__sram512x8m8wm1.gds"],
-      "lef": ["pdk_dir::libs.ref/gf180mcu_fd_ip_sram/lef/gf180mcu_fd_ip_sram__sram512x8m8wm1.lef"],
+    "gf180mcu_ocd_ip_sram__sram1024x8m8wm1": {
+      "gds": ["dir::../macros/gf180mcu_ocd_ip_sram__sram1024x8m8wm1/gf180mcu_ocd_ip_sram__sram1024x8m8wm1.gds"],
+      "lef": ["dir::../macros/gf180mcu_ocd_ip_sram__sram1024x8m8wm1/gf180mcu_ocd_ip_sram__sram1024x8m8wm1.lef"],
       "lib": {
-        "*_tt_025C_3v30": ["pdk_dir::libs.ref/gf180mcu_fd_ip_sram/lib/gf180mcu_fd_ip_sram__sram512x8m8wm1__tt_025C_3v30.lib"],
-        "*_ss_125C_3v00": ["pdk_dir::libs.ref/gf180mcu_fd_ip_sram/lib/gf180mcu_fd_ip_sram__sram512x8m8wm1__ss_125C_3v00.lib"],
-        "*_ff_n40C_3v60": ["pdk_dir::libs.ref/gf180mcu_fd_ip_sram/lib/gf180mcu_fd_ip_sram__sram512x8m8wm1__ff_n40C_3v60.lib"]
+        "*_tt_025C_3v30": ["dir::../macros/gf180mcu_ocd_ip_sram__sram1024x8m8wm1/gf180mcu_ocd_ip_sram__sram1024x8m8wm1__tt_025C_3v30.lib"],
+        "*_ss_125C_3v00": ["dir::../macros/gf180mcu_ocd_ip_sram__sram1024x8m8wm1/gf180mcu_ocd_ip_sram__sram1024x8m8wm1__ss_125C_3v00.lib"],
+        "*_ff_n40C_3v60": ["dir::../macros/gf180mcu_ocd_ip_sram__sram1024x8m8wm1/gf180mcu_ocd_ip_sram__sram1024x8m8wm1__ff_n40C_3v60.lib"]
       },
       "instances": {
-        "ram.ram0": {"location": [12, 12], "orientation": "FS"},
-        "ram.ram1": {"location": [454, 12], "orientation": "FS"}
+        "ram.ram0": {"location": [12, 12], "orientation": "FS"}
       }
     }
   },
-  "PDN_MACRO_CONNECTIONS": ["ram.ram0 VPWR VGND VDD VSS", "ram.ram1 VPWR VGND VDD VSS"],
+  "PDN_MACRO_CONNECTIONS": ["ram.ram0 VPWR VGND VDD VSS"],
   "PDN_CFG": "dir::pdn_cfg.tcl",
-  "//": "The macros are in the bottom left corner, 10 um apart, so that no cells land in slivers beside them.",
-  "//": "Over them only Metal4 is free, and it carries the power stripes: keep signals off it there.",
-  "ROUTING_OBSTRUCTIONS": ["Metal4 12 12 885.86 496.88"],
+  "//": "Over the macro only Metal4 is free, and it carries the power stripes: keep signals off it there.",
+  "ROUTING_OBSTRUCTIONS": ["Metal4 12 12 313.3 527.81"],
 
   "RUN_KLAYOUT_XOR": 0,
   "RUN_KLAYOUT_DRC": 0,

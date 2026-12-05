@@ -87,7 +87,7 @@ def system():
     c.g[6][106] = "+"
     c.put(107, 6, "------>")
     c.put(108, 5, "uo_out")
-    c.box(30, 15, 50, 6, ["1 KB RAM: two 512 x 8 SRAM macros", "column history 880 B, filter state 144 B"], "pr")
+    c.box(30, 15, 50, 6, ["1 KB RAM: one 1024 x 8 SRAM macro", "column history 880 B, filter state 144 B"], "pr")
     c.down(39, 10, 15, both=True)
     c.down(66, 10, 15, both=True)
     c.box(88, 15, 26, 6, ["QSPI flash:", "header, 53 KB weights"], "py")

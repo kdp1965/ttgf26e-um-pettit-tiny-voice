@@ -33,7 +33,7 @@ Three blocks do the work, and two memories serve them.
 | Front end | Drives the microphone, filters each sample into 16 bands, and every 20 ms writes one level per band | `src/tv_frontend.v` |
 | Network engine | Every 20 ms runs the layers that have new input, reading weights from the flash and activations from the RAM | `src/tv_engine.v` |
 | Decision | Keeps a running score per class and accepts a word when it clears a threshold | in `src/tv_engine.v` |
-| RAM | 1,024 bytes in two foundry 512 x 8 SRAM macros | `src/tv_ram.v` |
+| RAM | 1,024 bytes: one 1024 x 8 SRAM macro (Open Circuit Design's 3.3 V library) | `src/tv_ram.v` |
 | Flash reader | Turns a QSPI flash into a stream of bytes from a given address | `src/tv_flash.v` |
 
 Everything is integer arithmetic. The same arithmetic is written in Python (`tv/frontend.py`,
@@ -45,6 +45,7 @@ Everything is integer arithmetic. The same arithmetic is written in Python (`tv/
 |---|---|---|
 | `ui_in[0]` | in | microphone data (I2S SD) |
 | `ui_in[1]` | in | what `uo_out[6:2]` shows: 0 the LEDs, 1 the class of the last word |
+| `ui_in[3:2]` | in | microphone gain: 0 x1, 1 x4, 2 x16, 3 x64 |
 | `uo_out[0]` | out | microphone SCK, clk/16 = 1.024 MHz |
 | `uo_out[1]` | out | microphone WS, clk/1024 = 16 kHz |
 | `uo_out[6:2]` | out | five LEDs; or the class number on `[5:2]` and "there has been one" on `[6]` |
@@ -63,7 +64,13 @@ Everything is integer arithmetic. The same arithmetic is written in Python (`tv/
 
 **Sampling.** A 10-bit counter `ph` counts the 1,024 clocks of one sample. SCK is bit 3 of it
 and WS is bit 9, so a sample is 64 SCK periods. The microphone sends its word MSB first from
-the second SCK period after WS falls; the chip keeps the top 16 bits.
+the second SCK period after WS falls.
+
+**Gain.** `ui_in[3:2]` chooses which 16 of the word's 24 bits are the sample: the top 16
+(x1), or the 16 that start 2, 4 or 6 bits lower (x4, x16, x64), limited to the 16-bit range.
+The MSM261S4030H0 gives -26 dBFS at 94 dB SPL, so speech at arm's length peaks near -40 to
+-50 dBFS, and the network hears best with word peaks above about -36 dBFS: 75% of test
+words at -30 dBFS, 65% at -42, 51% at -48, 32% at -54.
 
 **Filtering.** For each of the 16 bands, one step of a two-pole band-pass filter:
 
@@ -227,11 +234,12 @@ The flash is read with Fast Read Quad I/O (EBh) and must have its QE bit set.
 
 ## Clocks and time budget
 
-The clock is 16.384 MHz, chosen so that 1,024 clocks are one 16 kHz sample.
+The clock is 16.384 MHz, chosen so that 1,024 clocks are one 16 kHz sample. It must not be
+below 16.0 MHz: the microphone's SCK is clk/16, and the MSM261S4030H0 needs at least 1 MHz.
 
 | Period | Clocks | What has to fit |
 |---|---|---|
-| One sample | 1,024 | the front end: 16 bands, roughly 700 clocks at most |
+| One sample | 1,024 | the front end: 16 bands, 708 clocks at most (the testbench checks) |
 | One frame (320 samples, 20 ms) | 327,680 | the engine: about 214,000 clocks in the busiest frame, when every layer runs |
 | One output column (8 frames, 160 ms) | 2,621,440 | one decision |
 
@@ -319,49 +327,51 @@ with random 16-class and 5-class networks with random LED actions.
 `test/ci/` holds one such case so that the `test` workflow can run without the datasets:
 120 frames, 20,325 trace lines.
 
-Not done yet: a gate-level simulation, and simulation with the foundry's SRAM model instead
-of a behavioural one.
+**On the FPGA breakout** (`fpga/`, `host/fpga_test.py`): the demo board programs the QSPI
+PMOD's flash and plays test-set speech into `ui_in[0]` as an I2S microphone would. The FPGA
+accepted the same words in the same order as the reference model in every run, at gain
+settings x1, x16 and x64. `host/live.py` streams a computer's microphone the same way.
+
+**At gate level** (`make -C test gl`): the hardened netlist with the SRAM macro's own model,
+against the RTL, comparing every write to the RAM and every change of the outputs.
 
 ## Physical design
 
-A 3x4 block of gf180mcuD (1075.76 x 736.96 um). The two SRAM macros sit side by side in the
-bottom left corner, turned so that their pins face the logic above them; signal routing over
-them is blocked, because only Metal4 is free there and it carries the power stripes.
+A 3x4 block of gf180mcuD (1075.76 x 736.96 um). The SRAM macro (301.3 x 515.8 um) sits in
+the bottom left corner, turned so that its pins face the logic above it; signal routing over
+it is blocked, because only Metal4 is free there and it carries the power stripes.
 
-| | Run h14 |
+| | Run h16 |
 |---|---|
-| Standard cells | 0.169 mm2 synthesized, about 1,030 flip-flops |
-| Fill outside the macros | 58% |
+| Standard cells | 0.168 mm2 synthesized |
+| Fill outside the macro | 35% |
 | Routing | no violations |
 | LVS | circuits match |
-| Setup at 61 ns, slow corner (125 C, 3.0 V) | +10.7 ns |
+| Magic DRC | no errors |
+| Setup at 61 ns, slow corner (125 C, 3.0 V) | +9.5 ns |
 | Hold | +0.21 ns |
-| Magic DRC | 4,906 errors, all inside the SRAM macros (the foundry bit cells) |
-| Tiny Tapeout precheck | 12 of 13 checks pass |
+| Tiny Tapeout precheck | 13 of 13 checks pass |
 
-The one failing precheck is the layer check: layer 58/0, which is inside three cells of the
-foundry SRAM, is not on the precheck's list of allowed gf180mcu layers. The KLayout DRC and
-antenna checks pass with the macros in place.
+The first version used two of the PDK's own 512 x 8 SRAM macros (0.42 mm2 for the 1 KB).
+Those have a layer (58/0) that the precheck does not allow, and Magic reports their bit
+cells as DRC errors. The Open Circuit Design macro is a 3.3 V rework of the same design at
+0.155 mm2, with neither problem.
 
-`local_build/` holds KLayout's GDS of the run. Magic's GDS of the same layout has the SRAM
-macro's inner cells as extra top cells, which the precheck rejects.
-
-How it got to this size: the filter state moved from 1,104 registers into the RAM, the
-filter multiplier became digit-serial, and the hold fixer was stopped from using the slow
+How the logic got to this size: the filter state moved from 1,104 registers into the RAM,
+the filter multiplier became digit-serial, and the hold fixer was stopped from using the slow
 delay cells, which had been landing in setup-critical paths.
 
 ## Limits and open items
 
 - **Recognition rate.** About three words in four at a natural pace, from public recordings
   only.
-- **The SRAM layer in the precheck**, above.
 - **Power-up.** The RAM starts with whatever it held, so the first second after reset is
   meaningless.
 - **Word length.** An output column sees about 0.4 seconds and the running score spans about
   0.6, so the design suits short words, not phrases.
 - **Slew warnings** remain at the slow corner; timing passes with them.
-- **No FPGA build** has been made, though `TV_BEHAVIORAL_RAM` replaces the macros with an
-  ordinary memory.
+- **The SRAM macro** has no silicon history that I know of on this shuttle's flow; its
+  layout passes DRC and LVS here.
 
 ## Repository map
 

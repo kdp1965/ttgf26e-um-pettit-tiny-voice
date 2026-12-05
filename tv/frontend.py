@@ -56,6 +56,14 @@ COEF = coefficients()
 CENTRES = [_imel(_mel(F_LO) + (_mel(F_HI) - _mel(F_LO)) * i / (BANDS - 1)) for i in range(BANDS)]
 
 
+def mic_sample(word24, gain):
+    """The 16-bit sample the chip makes of a microphone's 24-bit word: gain
+    0..3 is x1, x4, x16, x64 (the 16 bits that start 0, 2, 4 or 6 below the
+    top), limited to the 16-bit range.  Works on integers and on arrays."""
+    v = np.asarray(word24, dtype=np.int64) >> (8 - 2 * gain)
+    return np.clip(v, -32768, 32767)
+
+
 def log2_q3(acc):
     """log2 of a non-negative integer in 1/8 octave steps: 8*e + the three
     bits after the leading one; 0 for 0."""

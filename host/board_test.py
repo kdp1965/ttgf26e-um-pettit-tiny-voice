@@ -16,6 +16,7 @@ from ttboard.demoboard import DemoBoard
 IDLE = "tt_um_pettit_adpcm"          # a micro tile design: its top has no uio pins
 NAME = "tt_um_pettit_tiny_voice"
 DO_FLASH = True
+GAIN = 0                             # the design's microphone gain setting, ui_in[3:2]
 
 DemoboardDetect.probe()
 tt = DemoBoard()
@@ -81,6 +82,8 @@ def play(path):
     tt.clock_project_PWM(16384000)
     tt.reset_project(True)
     Pin(G("ui_in1"), Pin.OUT, value=1)    # ui_in[1]: show the class number (the SDK leaves the inputs to the DIP switches)
+    Pin(G("ui_in2"), Pin.OUT, value=GAIN & 1)
+    Pin(G("ui_in3"), Pin.OUT, value=(GAIN >> 1) & 1)
     pio = rp2.PIO(1)
     pio.gpio_base(Pin(16))
     sm = rp2.StateMachine(4, mic, out_base=Pin(G("ui_in0")), in_base=Pin(G("uo_out0")))

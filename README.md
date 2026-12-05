@@ -90,6 +90,7 @@ other: every band level, layer output, score, LED state and accepted class has t
 |---|---|
 | `ui_in[0]` | microphone data (I2S SD) |
 | `ui_in[1]` | what `uo_out[6:2]` shows: 0 the LEDs, 1 the class of the last word |
+| `ui_in[3:2]` | microphone gain: 0 x1, 1 x4, 2 x16, 3 x64 |
 | `uo_out[0]`, `uo_out[1]` | microphone SCK (clk/16) and WS (clk/1024) |
 | `uo_out[6:2]` | five LEDs; or the class number on `[5:2]` and "there has been one" on `[6]` |
 | `uo_out[7]` | changes level every time a word is accepted |
@@ -111,6 +112,6 @@ What is fixed in the chip is the shape of the network (16 bands in, five layers 
 channels) and the front end. A word is accepted once per utterance: again only after the
 scores have fallen back, or when a different word takes over.
 
-`harden/` is the local LibreLane harden for a 3x4 gf180mcu block with two of the foundry's
-512 x 8 SRAM macros (`make harden TAG=h1`). The RAM holds the network's column history
+`harden/` is the local LibreLane harden for a 3x4 gf180mcu block with one 1024 x 8 SRAM
+macro from `macros/` (`make harden TAG=h1`). The RAM holds the network's column history
 (880 bytes) and the front end's filter state (144 bytes).

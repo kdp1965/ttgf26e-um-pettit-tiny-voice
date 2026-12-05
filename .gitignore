@@ -14,3 +14,11 @@ test/flash.hex
 test/flash.bin
 fpga/build/
 host/build/
+test/gl_rtl/
+test/gl_net/
+test/ram_writes.txt
+test/pins.txt
+test/gl*_rtl/
+test/gl*_net/
+test/gl*.log
+*.swp
