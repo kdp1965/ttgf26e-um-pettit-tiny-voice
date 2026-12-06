@@ -509,6 +509,128 @@ The header and weights fit in 64 KB. `ui_in[7:6]` chooses which 64 KB of the fla
 256 KB the chip reads, so one flash can hold four word sets or four trainings and the pins
 choose between them. Change them with the chip in reset.
 
+## The flash image: header, weights and tables
+
+Everything that makes the chip listen for a particular set of words, and everything that can
+be configured, is in the QSPI flash. Nothing has to be set in the chip itself.
+
+**Where it is.** The flash is divided into banks of 64 KB (10000h bytes), and `ui_in[7:6]`
+chooses the bank: bank 0 starts at flash address 000000h, bank 1 at 010000h, bank 2 at
+020000h and bank 3 at 030000h. Every address below is an offset within the chosen bank, and
+the 32-byte header is at offset 0, the very first bytes of the bank. The flash must answer
+the Fast Read Quad I/O command (EBh) with a 24-bit address, and its QE bit must be set.
+
+**When it is read.** The chip reads header bytes 0 to 15 just before every decision (every
+160 ms, or 80 ms), for the first time about 160 ms after reset. Until that first read every
+option is off. A change in the flash therefore takes effect at the next decision, without a
+reset (except the bank pins, which should be changed in reset). The per-class entries are
+read when they are needed: a word's own threshold at every decision in which it is the
+best word, and its LED action, label, color and program address when it is accepted.
+
+**Making one.** `tv/hw.py` builds the image: `python -m tv.hw runs/<name>/weights.npz`
+writes `test/flash.bin`, and `hw.flash_image(...)` takes every option below as an argument.
+
+### The map of a bank
+
+| Offset | Size | Contents |
+|---|---|---|
+| 0000h | 32 | the header (next table) |
+| 0020h | 53,458 for 9 classes | the weights, layer after layer; 66 more bytes per extra class |
+| after the weights | up to FE3Fh | the programs, if any (4 bytes per command) |
+| FE40h | 64 | program table: 4 bytes per class |
+| FE80h | 64 | color table: 4 bytes per class |
+| FEC0h | 64 | threshold table: 4 bytes per class |
+| FF00h | 256 | label table: 16 bytes per class |
+
+A class is one output of the network: class 0 is silence, class 1 is "unknown word", and
+classes 2 to 15 are the words. Every per-class table has 16 entries, and the entry of class
+c is at the table's offset plus c times the entry size.
+
+### The header (offset 0, 32 bytes)
+
+| Byte | Bits | Name | Meaning |
+|---|---|---|---|
+| 0, 1, 2 | all | threshold | A 24-bit number, low byte first. A word is accepted when its score beats the better of silence and unknown by more than this. 6144 (`00 18 00`) with the weights here |
+| 3 | 3..0 | classes | The number of classes minus one (8 for the nine classes of the color words; 15 at most) |
+| 3 | 7..4 | mic sample clock | At which of the 16 clocks of a microphone SCK period a data bit is taken: clock number = 7 XOR this value. 0 means clock 7, the last before SCK rises (standard) |
+| 4 | 7..4 | key | Must be Ah. With any other value (00h of an old image, FFh of an erased flash) bits 3..0 of this byte, the mic sample clock, and bytes 13, 14 and 15 are all taken as 0 |
+| 4 | 0 | display | `uio[6]` and `uio[7]` are I2C SCL and SDA to an HT16K33 14-segment display (otherwise both are held high) |
+| 4 | 1 | pixels | `uo_out[2]` is the data line of a WS2812 (NeoPixel) chain instead of LED 0 |
+| 4 | 2 | debug pin | With `ui_in[5]` high the debug stream is on `uo_out[3]` instead of `uo_out[7]` |
+| 4 | 3 | game echo | In the game, a color the player says right sounds its tone |
+| 5 | all | red level | How bright the pixels' red is, 0 to 255 |
+| 6 | all | green level | The same for green |
+| 7 | all | blue level | The same for blue |
+| 8 to 12 | 5..0 | pixel palette | One byte per LED, 0 to 4: the color of the pixel that shows that LED. Bits 1..0 red, 3..2 green, 5..4 blue, each 0 off, 1 a quarter, 2 half, 3 all of that color's level. Bits 7..6 unused |
+| 13 | 0 | AGC on | Automatic gain; `ui_in[3:2]` is then ignored |
+| 13 | 3..1 | AGC limit | The most gain it may use, as a power of two (6 is x64, the most there is) |
+| 13 | 5..4 | AGC release | How long the sound must stay quiet before a step up: 0 = 2 s, 1 = 1 s, 2 = 4 s, 3 = 0.5 s |
+| 13 | 6 | fast | A decision every 80 ms instead of every 160 ms |
+| 13 | 7 | | unused, 0 |
+| 14 | all | RAM test | 5Ah: the chip becomes a RAM tester at the first decision, until the next reset. Anything else: normal |
+| 15 | 0 | seven pixels | The chain has seven pixels, not five. In the game its colors are on pixels 0, 2, 4, 6; otherwise the color words paint the pixels one after the other |
+| 15 | 1 | word tones | Outside the game, `uo_out[7]` sounds a 0.2 s tone for every accepted word (a pitch per class) instead of changing level |
+| 15 | 2 | class view | `uo_out[5:2]` shows the class number of the last word and `uo_out[6]` that there has been one, instead of the five LEDs |
+| 15 | 5..3 | mic word start | The microphone's word starts this many SCK periods later than I2S says, as a two's complement number, -4 to 3. 0 is standard I2S |
+| 15 | 6 | mic right | The microphone's word is in the right half of the WS period, not the left |
+| 15 | 7 | programs | Outside the game, an accepted word can start a program (see the program table) |
+| 16 to 31 | | LED actions | One byte per class, 0 to 15: what accepting that class does to the five LEDs (next table) |
+
+An LED action byte:
+
+| Bits | Meaning |
+|---|---|
+| 4..0 | a mask: which of the five LEDs (bit 0 is the LED on `uo_out[2]`) |
+| 6..5 | what to do with them: 0 turn them on, 1 turn them off, 2 show exactly them (the others go off), 3 toggle them |
+| 7 | unused, 0 |
+
+So 01h turns LED 0 on, 5Fh shows all five ("on"), 40h shows none ("off", which also wipes
+painted pixels), and 00h does nothing. In the game, the words whose action is "turn on LED
+0, 2, 3 or 4" are the four colors, "show all" starts a game and "show none" stops it.
+
+The header of the image in this repository (nine classes, no options):
+
+```
+00 18 00 08  A0 20 20 20  03 0C 30 0B  3F 00 00 00
+00 00 01 02  04 08 10 5F  40 00 00 00  5F 40 00 00
+```
+
+Read as: threshold 001800h = 6144; 9 classes, standard microphone clock; key Ah, no
+options; pixel levels 32, 32, 32; the palette red, green, blue, yellow, white; no automatic
+gain; no RAM test; nothing in byte 15; then the actions: classes 0 and 1 do nothing, red to
+white turn on LEDs 0 to 4, "on" shows all five and "off" none. (Bytes 28 and 29 are "start"
+and "stop" of the second word set, which this network does not have.)
+
+### The weights (offset 0020h)
+
+One layer after the other, in the order the network runs them. Within a layer, for each
+output: its bias (2 bytes, low byte first, signed), then for each kernel tap, oldest column
+first, one signed byte per input channel.
+
+| Offset | Size | Layer |
+|---|---|---|
+| 0020h | 3,200 | convolution 1: 16 inputs, 64 outputs, kernel 3 |
+| 0CA0h | 12,416 | convolution 2: 64 inputs, 64 outputs, kernel 3 |
+| 3D20h | 12,416 | convolution 3 |
+| 6DA0h | 12,416 | convolution 4 |
+| 9E20h | 12,416 | convolution 5 |
+| CEA0h | 66 per class | the linear layer: 64 inputs, one output per class |
+
+### The per-class tables
+
+| Table | Entry of class c | Bytes of the entry |
+|---|---|---|
+| Programs | FE40h + 4c | 0, 1: the offset of the word's program in this bank, low byte first. 2: 01h if the word has a program; anything else, none. 3: unused |
+| Colors | FE80h + 4c | 0, 1, 2: red, green, blue, as the painted pixel is to show them (not scaled by the header's levels). 3: 01h if the word has a color; anything else, none |
+| Thresholds | FEC0h + 4c | 0, 1, 2: a threshold for this word alone, low byte first, used instead of the header's. If byte 2 is FFh the word has none. 3: unused |
+| Labels | FF00h + 16c | Eight characters for the display, two bytes each, low byte first: bit 0 segment A, bit 1 B, ... bit 13 N, bit 14 the decimal point. A pattern with bit 15 set is blank. Words longer than four characters scroll |
+
+An erased flash (FFh) in any of these tables means "none" for that class, so an image
+without a table works as before the table existed.
+
+A program is a list of 4-byte commands (END, LOOP, LEDS, SET, TONE, DELAY) anywhere
+between the weights and FE40h; the commands are described under "Programs" above.
+
 ## External hardware
 
 - An I2S microphone that takes its clocks from the chip, such as the MSM261S4030H0:
