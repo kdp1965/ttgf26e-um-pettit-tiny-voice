@@ -347,6 +347,43 @@ every accepted word instead, and each class has its own pitch (421 Hz for the fi
 class 2, rising to 640 Hz for class 15), so the words can be told apart by ear. In the game
 the pin carries the game's tones as before.
 
+### Programs: a word can start a little show (header byte 15, bit 7)
+
+Outside the game, and if this bit is set, accepting a word can also start a **program**: a
+list of commands in the flash, between the weights and the tables, that sets pixels and
+LEDs, sounds tones and waits. So a word set can have words like "dance", "sweep" or
+"twinkle" that do more than light an LED. A table at FE40h has four bytes per class: the
+program's address (low byte first, within the bank's 64 KB), and 01h if the word has a
+program (anything else, such as an erased flash: none). Every command is four bytes:
+
+| Bytes | Command | What it does |
+|---|---|---|
+| `00 -- -- --` | END | the program is over |
+| `01 nn -- --` | LOOP | go back to the program's start, nn times in all (FFh: until another word is heard) |
+| `02 aa -- --` | LEDS | do `aa` to the five LEDs, exactly as a class's action byte does |
+| `40+p rr gg bb` | SET | pixel p (0 to 6, or 7 for all of them) becomes this color |
+| `80 dd hh --` | TONE | a tone on `uo_out[7]` for dd frames (20 ms each), half period hh x 128 clocks, which is 64000 / hh Hz (251 Hz to 64 kHz; hh = 0 is silence). The program goes on while it sounds |
+| `C0 dd -- --` | DELAY | the next command comes dd frames later |
+
+Commands are taken at the start of a frame, before the network runs, one after the other
+until a DELAY or the end, so several pixels can change in the same frame; 16 at most per
+frame, so that nothing in the flash can hold the network up (a seventeenth simply waits for
+the next frame). The pixels are sent after the frame's commands, so no pixel is caught half
+way through a change. Any accepted word stops the program that is running and its tone, and
+then does what that word does, which may be another program.
+
+SET writes the same seven pixels that the color words paint, so the pixels have to be
+seven and not in the game (header byte 15, bit 0, and bit 1 of byte 4); the colors are sent
+as they are, not scaled by the header's levels. With this bit set `uo_out[7]` is a tone
+output, low when nothing sounds, whether or not every word has a tone of its own. The chip
+goes on listening while a program runs, and it hears its own tones if the speaker is near
+the microphone: keep them short, or the word's threshold high.
+
+`tv/hw.py` makes the bytes (`program_bytes`, and `flash_image(..., programs=[...])` puts
+them in the image); `hw.demo_programs()` has a sweep, a twinkle, a tune and a falling scale
+for four of the color words, and `host/fpga_test.py --programs --seven --cfg=2` runs them on
+the FPGA and compares every pixel with the model.
+
 ### A decision every 80 ms (flash header byte 13, bit 6)
 
 The last convolution layer normally runs for every second column of its input, which gives
@@ -441,7 +478,7 @@ The network's 880 bytes and the filter state's 144 fill the RAM exactly.
 | 8 .. 12 | the color of each of the five pixels: bits 1..0 red, 3..2 green, 5..4 blue, each 0 off, 1 a quarter, 2 half, 3 all of that color's level |
 | 13 | the automatic gain: bit 0 on (the gain pins are then ignored), bits 3..1 the most gain it may use as a power of two (6 is x64), bits 5..4 how long the quiet must last before a step up (0: 2 s, 1: 1 s, 2: 4 s, 3: 0.5 s); bit 6: a decision every 80 ms; needs `Ah` in byte 4's high half |
 | 14 | 5Ah: the chip is a RAM tester from 160 ms after reset until the next reset |
-| 15 | bit 0: seven pixels, not five (the game's colors on pixels 0, 2, 4, 6; otherwise the words paint the pixels one after the other); bit 1: outside the game, a 0.2 s tone on `uo_out[7]` for every accepted word, a pitch per class; bit 2: `uo_out[6:2]` shows the class number of the last word, not the LEDs; bits 5..3: the microphone's word starts this many SCK periods after the second (-4 .. 3); bit 6: the microphone's word is in the right half of the WS period |
+| 15 | bit 0: seven pixels, not five (the game's colors on pixels 0, 2, 4, 6; otherwise the words paint the pixels one after the other); bit 1: outside the game, a 0.2 s tone on `uo_out[7]` for every accepted word, a pitch per class; bit 2: `uo_out[6:2]` shows the class number of the last word, not the LEDs; bits 5..3: the microphone's word starts this many SCK periods after the second (-4 .. 3); bit 6: the microphone's word is in the right half of the WS period; bit 7: outside the game, words can start programs |
 | 16 .. 31 | per class, what accepting it does to the LEDs: bits 4..0 a mask, bits 6..5 the operation (0 turn those on, 1 turn those off, 2 show exactly those, 3 toggle those) |
 | 32 .. 3231 | layer 1 |
 | 3232 .. 15647 | layer 2 |
@@ -449,6 +486,8 @@ The network's 880 bytes and the filter state's 144 fill the RAM exactly.
 | 28064 .. 40479 | layer 4 |
 | 40480 .. 52895 | layer 5 |
 | 52896 .. 53489 | the linear layer (for 9 classes) |
+| after the weights .. FE3Fh | the programs, if there are any: 4 bytes per command |
+| FE40h .. FE7Fh | per class 4 bytes: the address of the word's program, low byte first, and 01h if it has one |
 | FE80h .. FEBFh | per class 4 bytes: the word's color for the pixels, red, green, blue as they are to be sent, and 01h if it has one |
 | FEC0h .. FEFFh | per class 4 bytes: a threshold of that word's own, 3 bytes low first; with FFh as the third byte the word has none and the header's threshold is used |
 | FF00h .. FFFFh | per class 16 bytes: the word as eight 14-segment characters for the display, two bytes each, low first (bit 15 set: blank) |
@@ -457,7 +496,7 @@ Within a layer, for each output: the bias (2 bytes, low first), then for each ke
 oldest column first, the weight of every input channel.
 
 The chip reads bytes 0 to 15 every time the linear layer is about to run, and one of bytes 16
-to 31 and that class's label and color when a word is accepted. Nothing in the logic knows which words the weights stand for,
+to 31 and that class's label, color and program address when a word is accepted, and a running program's commands at the start of a frame. Nothing in the logic knows which words the weights stand for,
 so a different word set, threshold or LED behaviour is a different flash image. What is fixed
 in the silicon is the shape of the network and the front end.
 
@@ -471,7 +510,7 @@ below 16.0 MHz: the microphone's SCK is clk/16, and the MSM261S4030H0 needs at l
 | Period | Clocks | What has to fit |
 |---|---|---|
 | One sample | 1,024 | the front end: 16 bands, 708 clocks at most (the testbench checks) |
-| One frame (320 samples, 20 ms) | 327,680 | the engine: about 214,000 clocks in the busiest frame, when every layer runs |
+| One frame (320 samples, 20 ms) | 327,680 | the engine: about 214,600 clocks in the busiest frame, when every layer runs, and about 1,000 more for a program's 16 commands (the testbench checks that it is waiting again when the next frame starts) |
 | One output column (8 frames, 160 ms) | 2,621,440 | one decision |
 
 The busiest frame reads all 53,458 weight bytes at four clocks each. Most frames read only

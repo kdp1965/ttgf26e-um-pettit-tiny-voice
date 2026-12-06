@@ -374,6 +374,43 @@ every accepted word instead, and each class has its own pitch (421 Hz for the fi
 class 2, rising to 640 Hz for class 15), so the words can be told apart by ear. In the game
 the pin carries the game's tones as before.
 
+### Programs: a word can start a little show (header byte 15, bit 7)
+
+Outside the game, and if this bit is set, accepting a word can also start a **program**: a
+list of commands in the flash, between the weights and the tables, that sets pixels and
+LEDs, sounds tones and waits. So a word set can have words like "dance", "sweep" or
+"twinkle" that do more than light an LED. A table at FE40h has four bytes per class: the
+program's address (low byte first, within the bank's 64 KB), and 01h if the word has a
+program (anything else, such as an erased flash: none). Every command is four bytes:
+
+| Bytes | Command | What it does |
+|---|---|---|
+| `00 -- -- --` | END | the program is over |
+| `01 nn -- --` | LOOP | go back to the program's start, nn times in all (FFh: until another word is heard) |
+| `02 aa -- --` | LEDS | do `aa` to the five LEDs, exactly as a class's action byte does |
+| `40+p rr gg bb` | SET | pixel p (0 to 6, or 7 for all of them) becomes this color |
+| `80 dd hh --` | TONE | a tone on `uo_out[7]` for dd frames (20 ms each), half period hh x 128 clocks, which is 64000 / hh Hz (251 Hz to 64 kHz; hh = 0 is silence). The program goes on while it sounds |
+| `C0 dd -- --` | DELAY | the next command comes dd frames later |
+
+Commands are taken at the start of a frame, before the network runs, one after the other
+until a DELAY or the end, so several pixels can change in the same frame; 16 at most per
+frame, so that nothing in the flash can hold the network up (a seventeenth simply waits for
+the next frame). The pixels are sent after the frame's commands, so no pixel is caught half
+way through a change. Any accepted word stops the program that is running and its tone, and
+then does what that word does, which may be another program.
+
+SET writes the same seven pixels that the color words paint, so the pixels have to be
+seven and not in the game (header byte 15, bit 0, and bit 1 of byte 4); the colors are sent
+as they are, not scaled by the header's levels. With this bit set `uo_out[7]` is a tone
+output, low when nothing sounds, whether or not every word has a tone of its own. The chip
+goes on listening while a program runs, and it hears its own tones if the speaker is near
+the microphone: keep them short, or the word's threshold high.
+
+`tv/hw.py` makes the bytes (`program_bytes`, and `flash_image(..., programs=[...])` puts
+them in the image); `hw.demo_programs()` has a sweep, a twinkle, a tune and a falling scale
+for four of the color words, and `host/fpga_test.py --programs --seven --cfg=2` runs them on
+the FPGA and compares every pixel with the model.
+
 ### A decision every 80 ms (flash header byte 13, bit 6)
 
 The last convolution layer normally runs for every second column of its input, which gives

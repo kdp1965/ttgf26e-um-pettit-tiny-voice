@@ -47,9 +47,22 @@ class.  The header is what makes one chip serve any word set:
             bits 5..3: the microphone's word starts this many SCK periods
             after the second one (two's complement, -4 .. 3; 0 is I2S)
             bit 6: the microphone's word is in the right half of the WS period
+            bit 7: outside the game, words can start programs (below)
     16..31  per class, what accepting it does to the five LEDs: bits 4..0 are
             a mask, bits 6..5 say what to do with it: 0 turn those on, 1 turn
             those off, 2 show exactly those, 3 toggle those
+
+Programs: at FE40h, per class 4 bytes: the address (in these 64 KB, low byte
+first) of the program that accepting the word starts, and 01h if it has one
+(anything else: none).  A program is a list of commands of 4 bytes, anywhere
+between the weights and FE40h; `program_bytes` makes one from
+
+    ("set", pixel, (red, green, blue))   pixel 0..6, or 7 for all of them
+    ("tone", frames, half)               half period half * 128 clocks: 64000 / half Hz
+    ("delay", frames)                    the next command is that many frames (20 ms) later
+    ("leds", action)                     as a class's action byte
+    ("loop", times)                      back to the start; 255: until another word
+    ("end",)
 
 Colors per word: at FE80h, per class 4 bytes: red, green, blue as the pixel is
 to show them (brightness included), and 01h if the word has a color (anything
@@ -84,6 +97,7 @@ COLOUR_ACTIONS += [0, 0, 0]
 COLOUR_ACTIONS += [(SHOW << 5) | 0x1F, (SHOW << 5) | 0x00]
 LABELS = ["", "", "RED", "GREEN", "BLUE", "YELLOW", "WHITE", "ON", "OFF", "PINK", "PURPLE", "ORANGE", "START", "STOP"]
 COL_BASE = 0xFE80         # where the words' colors are
+PRG_BASE = 0xFE40         # where the words' program addresses are
 # the color words' colors at full brightness: (red, green, blue), or None
 COLOURS = [None, None, (255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 128, 0), (255, 255, 255), None, None,
            (255, 40, 90), (140, 0, 255), (255, 50, 0),             # pink, purple, orange
@@ -163,8 +177,62 @@ def word_colours(colours=None, brightness=32, balance=(100, 100, 100)):
     return [None if c is None else tuple((c[i] * lv[i] + 127) // 255 for i in range(3)) for c in cols]
 
 
+def note(hz):
+    """The half period (in units of 128 clocks) nearest to a frequency."""
+    return max(1, min(255, int(round(64000.0 / hz))))
+
+
+def program_bytes(cmds):
+    """A program as the flash holds it: 4 bytes per command, END added."""
+    out = bytearray()
+    for c in list(cmds) + [("end",)]:
+        if c[0] == "set":
+            assert 0 <= c[1] <= 7
+            out += bytes([0x40 | c[1]] + [int(v) & 255 for v in c[2]])
+        elif c[0] == "tone":
+            out += bytes([0x80, c[1] & 255, c[2] & 255, 0])
+        elif c[0] == "delay":
+            out += bytes([0xC0, c[1] & 255, 0, 0])
+        elif c[0] == "leds":
+            out += bytes([0x02, c[1] & 127, 0, 0])
+        elif c[0] == "loop":
+            out += bytes([0x01, c[1] & 255, 0, 0])
+        elif c[0] == "end":
+            out += bytes(4)
+        else:
+            raise ValueError(c)
+    return bytes(out)
+
+
+def demo_programs(level=40):
+    """Programs for some of the color words, for seven pixels: "on" sweeps
+    the chain in seven colors with a rising scale, "off" (which wipes the
+    pixels by itself) has a falling one, "white" twinkles until the next
+    word, "yellow" plays a few notes while the chain blinks."""
+    v, h = level, level // 2
+    rainbow = [(v, 0, 0), (v, h // 2, 0), (v, h, 0), (0, v, 0), (0, h, h), (0, 0, v), (h, 0, v)]
+    scale = [262, 294, 330, 349, 392, 440, 494, 523]
+    sweep = [("set", 7, (0, 0, 0))]
+    for i in range(7):
+        sweep += [("set", i, rainbow[i]), ("tone", 4, note(scale[i])), ("delay", 5)]
+    sweep += [("tone", 10, note(scale[7])), ("delay", 10)]
+    fall = []
+    for i in range(7, -1, -2):
+        fall += [("tone", 4, note(scale[i])), ("delay", 5)]
+    twinkle = []
+    for i in (2, 5, 0, 3, 6, 1, 4):
+        twinkle += [("set", i, (v, v, v)), ("delay", 3), ("set", i, (h // 4, h // 4, h // 2)), ("delay", 4)]
+    twinkle += [("loop", 255)]
+    tune = []
+    for i, n in enumerate((0, 2, 4, 7, 4, 7)):
+        tune += [("set", 7, rainbow[(2 * i) % 7] if i % 2 == 0 else (0, 0, 0)), ("tone", 6, note(scale[n])), ("delay", 8)]
+    tune += [("set", 7, (0, 0, 0))]
+    return [None, None, None, None, None, tune, twinkle, sweep, fall]
+
+
 def flash_image(layers, threshold=None, actions=None, labels=None, config=0, brightness=32, balance=(100, 100, 100), palette=None,
-                thresholds=None, agc=None, fast=False, ramtest=False, seven=False, colours=None, beep=False, class_view=False, mic=None):
+                thresholds=None, agc=None, fast=False, ramtest=False, seven=False, colours=None, beep=False, class_view=False, mic=None,
+                programs=None):
     """The 64 KB a bank of the flash holds.  labels: a string per class (the
     color words' by default); config: CFG_* bits added together; brightness
     and balance: see pixel_levels; palette: five (red, green, blue), each 0..3;
@@ -172,7 +240,9 @@ def flash_image(layers, threshold=None, actions=None, labels=None, config=0, bri
     dict(release=1000, gmax=6) to turn the automatic gain on; fast: a
     decision every 80 ms instead of every 160; seven: seven pixels; colours:
     per class (red, green, blue) at full brightness or None (the color
-    words' by default), stored scaled by brightness and balance."""
+    words' by default), stored scaled by brightness and balance; programs:
+    per class a list of commands (see program_bytes) or None; given at all,
+    it turns the programs on."""
     agc_byte = 0 if agc is None else 1 | int(agc.get("gmax", 6)) << 1 | AGC_RELEASE[int(agc.get("release", 1000))] << 4
     agc_byte |= 0x40 if fast else 0
     # the microphone's timing: dict(phase=7, start=1, right=False) is what the chip does unasked
@@ -190,7 +260,7 @@ def flash_image(layers, threshold=None, actions=None, labels=None, config=0, bri
     labels = (list(LABELS if labels is None else labels) + [""] * MAX_CLASSES)[:MAX_CLASSES]
     thr = THRESHOLD if threshold is None else int(threshold)
     cfg = 0xA0 | int(config)
-    img = bytearray(thr.to_bytes(3, "little") + bytes([(ncls - 1) | m_ph << 4, cfg] + pixel_levels(brightness, balance) + pal + [agc_byte, 0x5A if ramtest else 0, (1 if seven else 0) | (2 if beep else 0) | (4 if class_view else 0) | b15_mic]) + bytes(actions))
+    img = bytearray(thr.to_bytes(3, "little") + bytes([(ncls - 1) | m_ph << 4, cfg] + pixel_levels(brightness, balance) + pal + [agc_byte, 0x5A if ramtest else 0, (1 if seven else 0) | (2 if beep else 0) | (4 if class_view else 0) | b15_mic | (0x80 if programs is not None else 0)]) + bytes(actions))
     assert len(img) == HEADER
     for (w, b, s, d) in layers:
         co, ci, k = w.shape
@@ -198,8 +268,15 @@ def flash_image(layers, threshold=None, actions=None, labels=None, config=0, bri
             img += int(b[o]).to_bytes(2, "little", signed=True)
             for j in range(k):
                 img += bytes(int(v) & 0xFF for v in w[o, :, j])
-    assert len(img) <= COL_BASE, "the weights run into the colors"
-    img += bytes([0xFF]) * (COL_BASE - len(img))
+    table = b""
+    for cmds in (list(programs or []) + [None] * MAX_CLASSES)[:MAX_CLASSES]:
+        if cmds is None:
+            table += bytes([0xFF] * 4)
+        else:
+            table += len(img).to_bytes(2, "little") + b"\x01\x00"
+            img += program_bytes(cmds)
+    assert len(img) <= PRG_BASE, "the weights and programs run into the tables"
+    img += bytes([0xFF]) * (PRG_BASE - len(img)) + table
     for c in word_colours(colours, brightness, balance):
         img += bytes([0xFF] * 4) if c is None else bytes(list(c) + [1])
     for t in (list(thresholds or []) + [None] * MAX_CLASSES)[:MAX_CLASSES]:
@@ -283,8 +360,15 @@ def params_vh(layers):
 
 class Stream:
     """The reference: feed one column of 16 band levels per call."""
-    def __init__(self, layers, threshold=None, actions=None, thresholds=None, fast=False, colours=None):
+    def __init__(self, layers, threshold=None, actions=None, thresholds=None, fast=False, colours=None, image=None):
         self.layers = layers
+        self.image = image           # the flash image, if words can start programs (its header says)
+        self.prog = False            # ... which the chip knows once it has read the header
+        self.prun, self.pc, self.pstart, self.pwait, self.ploop = False, 0, 0, 0, 0
+        self.fn = 0                  # frames so far
+        self.tones = []              # [half period in clocks, first frame, frames, frame it was cut short
+                                     # in or None, whether it started in the middle of a frame (a word's)]
+        self.beep = image is not None and bool(image[15] & 2)       # every word has a tone
         self.colours = (list(colours or []) + [None] * MAX_CLASSES)[:MAX_CLASSES]   # as word_colours gives them
         self.px = [(0, 0, 0)] * 7    # the painted pixels ...
         self.ptr = 0                 # ... and which is next
@@ -303,6 +387,45 @@ class Stream:
         self.lastk = 0           # the last word accepted
         self.leds = 0
         self.log = []            # ("L", layer, [outputs]) and ("S", [scores], accepted class, leds, last class)
+
+    def tick(self):
+        """The start of a frame: the running program's next commands.  Call
+        it before `frame`; what the pixels are sent in this frame comes after it."""
+        self.fn += 1
+        if not self.prun:
+            return
+        if self.pwait > 1:
+            self.pwait -= 1
+            return
+        self.pwait = 0
+        for _ in range(16):
+            op, a, b, c = self.image[self.pc:self.pc + 4]
+            self.pc = (self.pc + 4) & 0xFFFF
+            kind = op >> 6
+            if kind == 1:
+                n = op & 7
+                self.px = [(a, b, c) if n in (7, i) else p for i, p in enumerate(self.px)]
+            elif kind == 2:
+                self.cut()
+                if b:
+                    self.tones.append([b * 128, self.fn, a, None, False])
+            elif kind == 3:
+                self.pwait = a
+                return
+            elif op & 3 == 1 and (a == 255 or self.ploop != a):
+                self.pc = self.pstart
+                self.ploop += a != 255
+            elif op & 3 == 2:
+                mask = a & 0x1F
+                self.leds = [self.leds | mask, self.leds & ~mask, mask, self.leds ^ mask][a >> 5 & 3]
+            else:
+                self.prun = False
+                return
+
+    def cut(self):
+        """The tone that sounds, if one does, ends in this frame."""
+        if self.tones and self.tones[-1][3] is None and self.fn < self.tones[-1][1] + self.tones[-1][2]:
+            self.tones[-1][3] = self.fn
 
     def frame(self, feat):
         lay = self.lay
@@ -328,6 +451,7 @@ class Stream:
             self.log.append(("L", li, outs))
             if last:
                 self.fast_on = self.fast          # the header is read before the last layer runs
+                self.prog = self.image is not None and bool(self.image[15] & 0x80)
                 self.score = [wrap24(sc - (sc >> 2) + a) for sc, a in zip(self.score, outs)]
                 self.decide()
                 return
@@ -347,6 +471,13 @@ class Stream:
             if self.armed or kw != self.lastk:
                 hit = kw
                 self.lastk = kw
+                self.prun, self.ploop = False, 0          # a program that is running stops, and its tone
+                self.cut()
+                if self.beep:
+                    self.tones.append([(40 - kw) * 512, self.fn, 10, None, True])
+                if self.prog and self.image[PRG_BASE + 4 * kw + 2] == 1:
+                    self.pc = self.pstart = int.from_bytes(self.image[PRG_BASE + 4 * kw:PRG_BASE + 4 * kw + 2], "little")
+                    self.prun, self.pwait = True, 0
                 op, mask = self.actions[kw] >> 5 & 3, self.actions[kw] & 0x1F
                 self.leds = [self.leds | mask, self.leds & ~mask, mask, self.leds ^ mask][op]
                 if op == SHOW and mask == 0:              # "off": the painted pixels are wiped

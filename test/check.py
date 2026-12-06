@@ -14,7 +14,9 @@ threshold per word, 4 a decision every 80 ms, 8 seven pixels (painted by
 the words that have a color), 16 a tone per accepted word, 32 the
 class number on uo_out[6:2], 64 another microphone timing (its word two
 SCK periods later, in the right half, its bits taken at clock 12; the
-testbench's microphone follows, with its data 9 clocks late)."""
+testbench's microphone follows, with its data 9 clocks late), 128 a
+program for every word (pixels, LEDs, tones, delays and loops; the pixels,
+the LEDs and the tones are compared)."""
 import os, subprocess, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import numpy as np
@@ -53,9 +55,43 @@ else:
     layers = hw.load_layers(sys.argv[1])
     if extras & 2:
         thresholds = hw.COLOUR_THRESHOLDS_FAST if fast else hw.COLOUR_THRESHOLDS
+programs = None
+if extras & 128:
+    # a program per class, of every kind of command; a tone is over before the next one starts
+    rp = np.random.default_rng(11)
+    programs = [None, None]
+    for c in range(2, 16):
+        cmds, quiet = [], 0
+        for _ in range(int(rp.integers(3, 12))):
+            kind = int(rp.integers(0, 6))
+            if kind <= 1:
+                cmds.append(("set", int(rp.integers(0, 8)), tuple(int(v) for v in rp.integers(0, 256, 3))))
+            elif kind == 2:
+                n = int(rp.integers(2, 6))
+                cmds += [("delay", quiet + 1)] if quiet else []
+                cmds.append(("tone", n, int(rp.integers(8, 60))))
+                quiet = n
+            elif kind == 3:
+                cmds.append(("leds", int(rp.integers(0, 128))))
+            else:
+                n = int(rp.integers(0, 4))
+                cmds.append(("delay", n))
+                quiet = max(0, quiet - max(1, n))
+        cmds += [("delay", quiet + 1)]
+        if c % 3:
+            cmds.append(("loop", [255, 1, 2][c % 4 % 3]))
+        programs.append(cmds)
+    programs[5] = [("set", 7, (1, 2, 3))] * 20 + [("set", 0, (9, 9, 9))]      # more than a frame's 16 commands
+    if sys.argv[1].startswith("--random"):
+        # (with the random weights class 2 is the word that stays: a busy program for it)
+        busy = []
+        for i in range(7):
+            busy += [("set", i, (40 * i + 5, 255 - 30 * i, 17 * i)), ("leds", (hw.TOGGLE << 5) | (1 << (i % 5))), ("tone", 2, 20 + 9 * i), ("delay", 3)]
+        programs[2] = busy + [("set", 7, (0, 0, 0)), ("leds", (hw.SHOW << 5) | 0x15), ("delay", 2), ("loop", 255)]
 open(os.path.join(here, "..", "src", "net_params.vh"), "w").write(hw.params_vh(layers))
-open(os.path.join(here, "flash.hex"), "w").write("\n".join("%02x" % v for v in hw.flash_image(layers, actions=actions, labels=labels, config=config, brightness=bright, balance=balance, palette=palette, thresholds=thresholds, agc=agc, fast=fast, seven=seven, colours=colours, beep=bool(extras & 16), class_view=bool(extras & 32),
-    mic=dict(phase=12, start=3, right=True) if extras & 64 else None)) + "\n")
+image = hw.flash_image(layers, actions=actions, labels=labels, config=config, brightness=bright, balance=balance, palette=palette, thresholds=thresholds, agc=agc, fast=fast, seven=seven, colours=colours, beep=bool(extras & 16), class_view=bool(extras & 32),
+    mic=dict(phase=12, start=3, right=True) if extras & 64 else None, programs=programs)
+open(os.path.join(here, "flash.hex"), "w").write("\n".join("%02x" % v for v in image) + "\n")
 
 # the clip: speech from the test set, several clips one after the other, loud
 d = np.load(os.path.join(here, "..", "data", "cache", "audio_test.npz"))
@@ -90,17 +126,19 @@ open(os.path.join(here, "samples.hex"), "w").write("\n".join("%06x" % (int(v) & 
 
 # the reference: the chip sees one zero sample first
 feats = frontend.features_ref(xc)
-ref = hw.Stream(layers, actions=actions, thresholds=thresholds, fast=fast, colours=hw.word_colours(colours, bright, balance))
+ref = hw.Stream(layers, actions=actions, thresholds=thresholds, fast=fast, colours=hw.word_colours(colours, bright, balance), image=image)
 exp = []
 uart = [0xF2, 0, 0, 0, 0, 0, 0]      # the debug stream: the RAM test's result (nothing wrong), then a
                                      # packet per frame, and one per decision
 disp = hw.Display(labels)
 dexp, pexp = [], []      # what the display shows and what the pixels are sent, when they change
+nprog = 0
 on_from = None           # the first frame with the configuration read from the flash
 for f, fr in enumerate(feats):
     # the frame's start: the display moves on and, every fourth frame, is
     # sent; the pixels are sent every frame
     disp.tick()
+    ref.tick()
     if on_from is not None:
         if (f - on_from) % 4 == 3:
             line = "".join("%04x" % p for p in disp.window())
@@ -113,6 +151,7 @@ for f, fr in enumerate(feats):
     uart += [0xF0] + [int(v) for v in fr]
     n0 = len(ref.log)
     ref.frame(fr)
+    nprog += ref.prun and ref.pwait == 0 and ref.pc == ref.pstart and ref.ploop == 0
     for item in ref.log[n0:]:
         if item[0] == "L":
             exp += ["L %d %d %d" % (item[1], o, v) for o, v in enumerate(item[2])]
@@ -132,7 +171,7 @@ src = ["../src/tt_um_pettit_tiny_voice.v", "../src/tv_frontend.v", "../src/tv_fl
 cmd = ["iverilog", "-g2012", "-o", "sim.vvp", "-I", "../src", "-DTV_BEHAVIORAL_RAM", "-Ptb.NS=%d" % ns] + src + ["tb.v"]
 subprocess.check_call(cmd, cwd=here)
 simout = subprocess.run(["vvp", "-n", "sim.vvp", "+gain=%d" % gain, "+bank=%d" % bank, "+debug=%d" % debug, "+cfg=%d" % config, "+micdly=%d" % (9 if extras & 64 else 0)], cwd=here, capture_output=True, text=True).stdout
-print("".join(l + "\n" for l in simout.split("\n") if "front end" in l or "microphone timing" in l or "ERROR" in l), end="")
+print("".join(l + "\n" for l in simout.split("\n") if "front end" in l or "engine" in l or "microphone timing" in l or "ERROR" in l), end="")
 got = open(os.path.join(here, "trace.txt")).read().split("\n")[:-1]
 kinds = {k: sum(1 for l in exp if l[0] == k) for k in "FLSD"}
 bad = next((i for i, (a, b) in enumerate(zip(got, exp)) if a != b), None)
@@ -169,6 +208,21 @@ for name, want, on in (("disp.txt", dexp, config & 1), ("pix.txt", pexp, config 
         sys.exit(1)
     if on:
         print("%s: %d changes the same" % ("display" if name[0] == "d" else "pixels", len(want)))
+if programs is not None:
+    # the tones: for each, the half period and about how many of them there were
+    F = 327680
+    tgot = [tuple(int(v) for v in l.split()) for l in open(os.path.join(here, "tone.txt")).read().split("\n")[:-1]]
+    twant = []
+    for half, f0, n, cutf, mid in ref.tones:
+        lo, hi = (n * F - 2000, n * F) if cutf is None else ((cutf - f0) * F, (cutf - f0 + 1) * F)
+        if mid:      # a word's tone starts somewhere in its frame
+            lo -= F
+        twant.append((half, lo // half - 2, hi // half))
+    ok = len(tgot) == len(twant) and all(g[0] == w_[0] and w_[1] <= g[1] <= w_[2] for g, w_ in zip(tgot, twant))
+    if not ok:
+        print("TONES DIFFERENT: from the RTL %s, expected (half period, fewest, most) %s" % (tgot[:10], twant[:10]))
+        sys.exit(1)
+    print("tones: %d the same (half period and length); %d programs started" % (len(twant), nprog))
 if bad is None and len(got) == len(exp):
     print("the same: %d lines (%d band levels, %d layer outputs, %d score updates) over %d frames; gain setting %d, bank %d, %d samples at the limit" % (
         len(exp), kinds["F"], kinds["L"], kinds["S"], len(feats), gain, bank, int((np.abs(np.array(xc)) >= 32767).sum())))

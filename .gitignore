@@ -35,3 +35,7 @@ test/rt_gl.log
 test/beep.vvp
 test/mute.vvp
 test/glx/
+test/tone.txt
+test/prog_real.log
+fpga/build.log
+/h*.log

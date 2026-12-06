@@ -54,6 +54,11 @@
 // byte, uio_in[1], [2] and [4] are strobes that say what to do with it and
 // uo_out is the RAM's output (tv_ramtest.v has the details).
 //
+// With bit 7 of byte 15 of the flash header, and outside the game, a word
+// can start a program: a list of commands in the flash that set pixels and
+// LEDs, sound tones and wait (tv_engine.v has the details).  uo_out[7] is
+// then a tone output, low when nothing sounds.
+//
 // The clock is 16.384 MHz (1024 clocks per 16 kHz sample).  It must not be
 // below 16.0 MHz: the microphone's SCK, clk/16, has to stay at or above 1 MHz.
 //
@@ -168,6 +173,11 @@ module tt_um_pettit_tiny_voice (
   wire        cview;
   wire        paint;
   wire [23:0] paint_rgb;
+  wire        prog;
+  wire        pset;
+  wire [2:0]  pset_n;
+  wire        ptone;
+  wire        pix_tick;
   wire        lbl_start;
   wire        lbl_valid;
   wire [7:0]  lbl_data;
@@ -246,6 +256,7 @@ module tt_um_pettit_tiny_voice (
       .rst_n     (rst_c),
       .feat_base (feat_base),
       .frame_tick(frame_tick),
+      .game_mode (game_mode),
       .f_start   (f_start),
       .f_addr    (f_addr),
       .f_stop    (f_stop),
@@ -275,6 +286,11 @@ module tt_um_pettit_tiny_voice (
       .cview     (cview),
       .paint     (paint),
       .paint_rgb (paint_rgb),
+      .prog      (prog),
+      .pset      (pset),
+      .pset_n    (pset_n),
+      .ptone     (ptone),
+      .pix_tick  (pix_tick),
       .ramtest   (rt_ask),
       .lbl_start (lbl_start),
       .lbl_valid (lbl_valid),
@@ -359,6 +375,17 @@ module tt_um_pettit_tiny_voice (
       .rdata(r_rdata)
   );
 
+`ifdef TV_NO_GAME
+
+  // (An FPGA build that needs the room can leave the game out: the game
+  // mode then shows nothing and is silent.)
+  assign game_score = 8'd0;
+  assign game_best  = 8'd0;
+  assign game_leds  = 5'd0;
+  assign game_tone  = 1'b0;
+
+`else
+
   // The microphone's data bit stirs the game's random numbers too
   tv_game game (
       .clk       (clk),
@@ -375,6 +402,8 @@ module tt_um_pettit_tiny_voice (
       .leds      (game_leds),
       .tone      (game_tone)
   );
+
+`endif
 
   tv_debug dbg (
       .clk       (clk),
@@ -421,12 +450,14 @@ module tt_um_pettit_tiny_voice (
       .clk       (clk),
       .rst_n     (rst_c),
       .en        (cfg_pixels),
-      .frame_tick(frame_tick),
+      .frame_tick(pix_tick),
       .seven     (seven),
       .game_mode (game_mode),
       .paint     (paint),
       .paint_rgb (paint_rgb),
       .clear     (act_valid && act_op == 2'd2 && act_mask == 5'd0),
+      .pset      (pset),
+      .pset_n    (pset_n),
       .leds      (game_mode ? game_leds : leds),
       .lvl_r     (lvl_r),
       .lvl_g     (lvl_g),
@@ -456,10 +487,14 @@ module tt_um_pettit_tiny_voice (
   tv_beep beeper (
       .clk       (clk),
       .rst_n     (rst_c),
-      .en        (beep & ~game_mode),
+      .en        ((beep | prog) & ~game_mode),
+      .words     (beep),
       .frame_tick(frame_tick),
       .heard     (heard),
       .lastk     (lastk),
+      .ptone     (ptone),
+      .plen      (paint_rgb[23:16]),
+      .phalf     (paint_rgb[15:8]),
       .tone      (beep_tone)
   );
 
@@ -467,9 +502,10 @@ module tt_um_pettit_tiny_voice (
   wire        dbg7 = debug_mode & ~cfg_dbg_pin;
   wire        dbg3 = debug_mode &  cfg_dbg_pin;
 
-  // The strobe (or, if the flash asks, a tone per word); the debug stream
-  // when that is on; else, in game mode, the game's tone
-  wire        out7 = dbg7 ? dbg_tx : game_mode ? game_tone : beep ? beep_tone : heard_t;
+  // The strobe (or, if the flash asks, a tone per word and the programs'
+  // tones); the debug stream when that is on; else, in game mode, the
+  // game's tone
+  wire        out7 = dbg7 ? dbg_tx : game_mode ? game_tone : (beep | prog) ? beep_tone : heard_t;
 
   // The first two LED pins can be the pixels' data and the debug stream
   wire        out2 = cfg_pixels ? pix_data : view[0];

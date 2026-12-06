@@ -19,7 +19,8 @@
 //   a color in the flash (red, green and blue, a byte each) puts that color
 //   on the next pixel, the first to the seventh and then the first again.
 //   A word whose action is "show no LEDs" ("off") makes them all dark and
-//   starts again at the first.
+//   starts again at the first.  A program (see tv_engine.v) can give any
+//   of these pixels, or all of them, a color.
 //
 // The whole chain is sent again every frame (20 ms): 24 bits a pixel, green
 // byte first, most significant bit first, and then the line stays low until
@@ -33,7 +34,7 @@ module tv_pixels (
     input  wire        clk,
     input  wire        rst_n,         // synchronous, active low
     input  wire        en,            // the pixels are in use
-    input  wire        frame_tick,    // one clock every 20 ms
+    input  wire        frame_tick,    // one clock every 20 ms: send the chain
     input  wire        seven,         // seven pixels (else five)
     input  wire        game_mode,
     input  wire [4:0]  leds,
@@ -46,6 +47,8 @@ module tv_pixels (
     input  wire        paint,         // one clock: the next pixel takes this color
     input  wire [23:0] paint_rgb,     // {red, green, blue}
     input  wire        clear,         // one clock: all dark, and start again at the first pixel
+    input  wire        pset,          // one clock: pixel pset_n (7: all of them) takes paint_rgb
+    input  wire [2:0]  pset_n,
 
     output reg         dout           // to the first pixel's data input
 );
@@ -72,6 +75,9 @@ module tv_pixels (
     end else if (paint) begin
       px[ptr] <= paint_rgb;
       ptr     <= (ptr == 3'd6) ? 3'd0 : ptr + 3'd1;
+    end else if (pset) begin
+      for (i = 0; i < 7; i = i + 1)
+        if (pset_n == 3'd7 || pset_n == i[2:0]) px[i] <= paint_rgb;
     end
   end
 

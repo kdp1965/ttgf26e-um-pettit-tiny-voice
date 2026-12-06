@@ -266,6 +266,23 @@ module tb;
       end
     end
   end
+  // ---- tones on uo_out[7]: for every run of equal half periods (two at
+  // least), the half period in clocks and how many there were, to tone.txt ----
+  integer ft, t_last = 0, t_half = 0, t_n = 0;
+  reg uo7_d = 1'b0;
+  initial ft = $fopen("tone.txt", "w");
+  always @(negedge clk) begin
+    if (rst_n && !dbg_on7 && !rt_on && uo[7] !== uo7_d) begin
+      if (cyc - t_last == t_half) t_n = t_n + 1;
+      else begin
+        if (t_n >= 2 && t_half < 40000) $fdisplay(ft, "%0d %0d", t_half, t_n);
+        t_half = cyc - t_last;
+        t_n = 1;
+      end
+      t_last = cyc;
+    end
+    uo7_d = uo[7];
+  end
 `ifdef GL_TEST
   always @(posedge dut.\ram.ram0 .CLK) if (live && !dut.\ram.ram0 .CEN && !dut.\ram.ram0 .GWEN) $fdisplay(fw, "W %0d %0d", dut.\ram.ram0 .A, dut.\ram.ram0 .D);
 `else
@@ -288,6 +305,16 @@ module tb;
     frame_seen <= dut.fe.frame_tick ? 1'b1 : (dut.fe.st == 4'd0) ? 1'b0 : frame_seen;      // (the settings may move the point once, at a frame's end)
   end
   final $display("longest front end pass: %0d clocks of 1024", pass_max);
+
+  // the engine must be waiting again before the next frame starts
+  integer eng_len = 0, eng_max = 0;
+  always @(posedge clk) begin
+    if (dut.eng.st != 5'd0) begin
+      eng_len = eng_len + 1;
+      if (dut.fe.frame_tick && rst_n) begin $display("ERROR: the engine was still busy when the next frame started"); $finish; end
+    end else begin if (eng_len > eng_max) eng_max = eng_len; eng_len = 0; end
+  end
+  final $display("longest engine run: %0d clocks of 327680", eng_max);
 
   // ---- the trace ----
   integer f, j;
@@ -318,7 +345,8 @@ module tb;
 `ifndef GL_TEST
     $fclose(f);
 `endif
-    $fclose(fw); $fclose(fp); $fclose(fu); $fclose(fdp); $fclose(fpx);
+    if (t_n >= 2 && t_half < 40000) $fdisplay(ft, "%0d %0d", t_half, t_n);
+    $fclose(fw); $fclose(fp); $fclose(fu); $fclose(fdp); $fclose(fpx); $fclose(ft);
     $finish;
   end
 endmodule

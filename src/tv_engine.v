@@ -27,6 +27,28 @@
 // and what the display says all come with the weights; nothing here knows
 // the words.
 //
+// Programs.  If the header asks for them (byte 15, bit 7) and the chip is
+// not in the game, an accepted word may also start a program: a list of
+// commands in the flash, whose address is in a table (4 bytes per class at
+// FE40h: address low, address high, 01h if the word has a program).  A
+// command is 4 bytes:
+//
+//     00 xx xx xx         END     the program is over
+//     01 nn xx xx         LOOP    go back to the program's start, nn times
+//                                 in all (FFh: until another word is heard)
+//     02 aa xx xx         LEDS    do aa to the LEDs (as a class's action byte)
+//     40+p rr gg bb       SET     pixel p (0..6, or 7 for all of them)
+//                                 becomes this color
+//     80 dd hh xx         TONE    a tone for dd frames (of 20 ms), its half
+//                                 period hh * 128 clocks (hh 0: silence);
+//                                 the program goes on while it sounds
+//     C0 dd xx xx         DELAY   the next command is dd frames later
+//
+// Commands are taken at the start of a frame, before the network runs, one
+// after the other until a DELAY or the end (and 16 at most per frame, so
+// that nothing in the flash can hold the network up).  Any accepted word
+// stops the program that is running.
+//
 // Layer geometry (inputs, outputs, kernel, stride, where each layer's input
 // lives in the RAM and its weights in the flash) comes from net_params.vh,
 // which tv/hw.py writes from the trained network.
@@ -39,6 +61,7 @@ module tv_engine (
     // With the front end
     output wire [9:0]  feat_base,     // RAM address where the next frame's 16 band levels go
     input  wire        frame_tick,    // one clock: a frame's band levels have all been written
+    input  wire        game_mode,     // no programs in the game
 
     // The flash stream (tv_flash)
     output reg         f_start,       // one clock: begin a read at f_addr
@@ -81,6 +104,13 @@ module tv_engine (
                                       // LEDs (header byte 15, bit 2)
     output reg         paint,         // one clock: the accepted word has a color for the pixels ...
     output reg  [23:0] paint_rgb,     // ... which is this: {red, green, blue}
+    output reg         prog,          // programs are in use (header byte 15, bit 7)
+    output reg         pset,          // one clock: a program gives pixel pset_n (7: all) ...
+    output wire [2:0]  pset_n,        // ... the color paint_rgb
+    output reg         ptone,         // one clock: a program starts a tone: paint_rgb[23:16]
+                                      // frames long, half period paint_rgb[15:8] * 128 clocks
+    output wire        pix_tick,      // one clock: the frame's commands are done; the pixels
+                                      // may be sent (the frame tick itself if none ran)
     output reg         ramtest,       // one clock: the header asks for the RAM test mode
                                       // (byte 14 is 5Ah)
     output reg  [29:0] pal,           // the color of each of the five pixels, six bits each:
@@ -130,6 +160,20 @@ module tv_engine (
   localparam S_THRB   = 5'd19;   // its three bytes
   localparam S_COL    = 5'd20;   // start the flash read at the accepted class's color
   localparam S_COLB   = 5'd21;   // its four bytes
+  localparam S_PT     = 5'd22;   // start the flash read at the accepted class's program entry
+  localparam S_PTB    = 5'd23;   // its three bytes
+  localparam S_PRG    = 5'd24;   // start the flash read at the program's next command
+  localparam S_PRGB   = 5'd25;   // its four bytes
+  localparam S_PRGX   = 5'd26;   // do it
+
+  // The commands (the first byte's top two bits; with 0, its low two bits)
+  localparam C_SYS    = 2'd0;
+  localparam C_SET    = 2'd1;
+  localparam C_TONE   = 2'd2;
+  localparam C_DELAY  = 2'd3;
+  localparam Y_END    = 2'd0;
+  localparam Y_LOOP   = 2'd1;
+  localparam Y_LEDS   = 2'd2;
 
   // ---------------------------------------------------------------------
   // Registers
@@ -173,6 +217,16 @@ module tv_engine (
   reg        [7:0]  mic_r;            // the microphone's timing, as read
   reg        [3:0]  hb;               // which header byte is next
   reg        [3:0]  lc;               // which label byte is next
+
+  // The program
+  reg               prun;             // one is running
+  reg        [15:0] pc;               // where its next command is
+  reg        [15:0] pstart;           // where its first one is
+  reg        [7:0]  pwait;            // frames until the next command
+  reg        [7:0]  ploop;            // times it has gone back to the start
+  reg        [3:0]  pcap;             // commands done in this frame
+  reg        [7:0]  pop;              // the command's first byte
+  reg               pdone;            // one clock: this frame's commands are done
 
   // The scores are a ring of 16 that turns once per class, so that the one
   // in hand is always score[0]; after the last class it turns on (`rot`
@@ -263,6 +317,17 @@ module tv_engine (
   // The low bit of the sum in hand: it follows the weights and the sound
   assign noise     = acc[0];
 
+  // A program's commands are taken when a frame starts, unless it is waiting
+  wire       pfetch    = prun && pwait[7:1] == 7'd0;
+
+  // The pixels are sent when the frame's commands have been done, so that
+  // no pixel changes color while it is being sent
+  assign pix_tick  = (st == S_IDLE && frame_tick && !pfetch) | pdone;
+  assign pset_n    = pop[2:0];
+
+  // The command's second byte
+  wire [7:0] parg      = paint_rgb[23:16];
+
   // ---------------------------------------------------------------------
   // The state machine
   // ---------------------------------------------------------------------
@@ -281,6 +346,9 @@ module tv_engine (
     lbl_valid <= 1'b0;
     ramtest   <= 1'b0;
     paint     <= 1'b0;
+    pset      <= 1'b0;
+    ptone     <= 1'b0;
+    pdone     <= 1'b0;
 
     // The pair registered in the last clock is added now
     if (mac) acc <= acc + {{7{prod[16]}}, prod};
@@ -301,6 +369,8 @@ module tv_engine (
       seven  <= 1'b0;
       beep   <= 1'b0;
       cview  <= 1'b0;
+      prog   <= 1'b0;
+      prun   <= 1'b0;
       mic_r  <= 8'd0;
       for (i = 0; i < 8; i = i + 1) wp[i] <= 2'd0;
       for (i = 0; i < 16; i = i + 1) score[i] <= 24'sd0;
@@ -308,10 +378,17 @@ module tv_engine (
       case (st)
 
         // A new frame: its band levels are in layer 0's ring
+        // A program that is running has its next commands first, or waits
+        // one frame less.
         S_IDLE: if (frame_tick) begin
           wp[0] <= inc3(wp[0]);
           L     <= 3'd0;
           st    <= S_CHECK;
+          if (pfetch) begin
+            pwait <= 8'd0;
+            pcap  <= 4'd0;
+            st    <= S_PRG;
+          end else if (prun) pwait <= pwait - 8'd1;
         end
 
         // A layer with stride 2 runs for every second input column; when it
@@ -370,6 +447,7 @@ module tv_engine (
               seven  <= f_data[0] & cfg_ok;
               beep   <= f_data[1] & cfg_ok;
               cview  <= f_data[2] & cfg_ok;
+              prog   <= f_data[7] & cfg_ok;
               mic_r[7:4] <= {f_data[6], f_data[5:3]};
               f_stop <= 1'b1;
               st     <= S_START;
@@ -514,6 +592,8 @@ module tv_engine (
             if (armed || kwi != lastk) begin
               heard   <= 1'b1;
               lastk   <= kwi;
+              prun    <= 1'b0;                  // a program that is running stops
+              ploop   <= 8'd0;
               st      <= S_ACT;
               decided <= 1'b0;                  // not yet: the LEDs change first
             end
@@ -581,10 +661,116 @@ module tv_engine (
             2'd2: paint_rgb[7:0]   <= f_data;
             default: begin
               paint   <= (f_data == 8'h01);
+              f_stop  <= 1'b1;
+              if (prog && !game_mode) st <= S_PT;
+              else begin
+                decided <= 1'b1;
+                st      <= S_IDLE;
+              end
+            end
+          endcase
+        end
+
+        // The word's program: its address, low byte first, and a third byte,
+        // at FE40h + 4 * class.  The third is 01h if the word has a program;
+        // anything else (an erased flash) and it has none.  The program's
+        // first commands are taken when the next frame starts.
+        S_PT: begin
+          f_start <= 1'b1;
+          f_addr  <= {8'h00, 8'hFE, 2'b01, lastk, 2'b00};
+          lc      <= 4'd0;
+          st      <= S_PTB;
+        end
+
+        S_PTB: if (f_valid) begin
+          lc <= lc + 4'd1;
+          case (lc[1:0])
+            2'd0: pc[7:0]  <= f_data;
+            2'd1: pc[15:8] <= f_data;
+            default: begin
+              prun    <= (f_data == 8'h01);
+              pstart  <= pc;
+              pwait   <= 8'd0;
               decided <= 1'b1;
               f_stop  <= 1'b1;
               st      <= S_IDLE;
             end
+          endcase
+        end
+
+        // A command: four bytes at pc.  The last three go where a word's
+        // color goes, which is what SET wants them for.
+        S_PRG: begin
+          f_start <= 1'b1;
+          f_addr  <= {8'h00, pc};
+          lc      <= 4'd0;
+          st      <= S_PRGB;
+        end
+
+        S_PRGB: if (f_valid) begin
+          lc <= lc + 4'd1;
+          case (lc[1:0])
+            2'd0: pop              <= f_data;
+            2'd1: paint_rgb[23:16] <= f_data;
+            2'd2: paint_rgb[15:8]  <= f_data;
+            default: begin
+              paint_rgb[7:0] <= f_data;
+              pc             <= pc + 16'd4;
+              f_stop         <= 1'b1;
+              st             <= S_PRGX;
+            end
+          endcase
+        end
+
+        // Do it, and go on to the next command unless this one ends the
+        // frame's commands (or was the sixteenth)
+        S_PRGX: begin
+          pcap <= pcap + 4'd1;
+          if (pcap == 4'd15) begin
+            pdone <= 1'b1;
+            st    <= S_CHECK;
+          end else st <= S_PRG;
+
+          case (pop[7:6])
+            C_SET:  pset  <= 1'b1;
+            C_TONE: ptone <= 1'b1;
+
+            C_DELAY: begin
+              pwait <= parg;
+              pdone <= 1'b1;
+              st    <= S_CHECK;
+            end
+
+            default:
+              case (pop[1:0])
+
+                // Back to the start, unless that has been done often enough
+                Y_LOOP:
+                  if (parg == 8'hFF || ploop != parg) begin
+                    pc    <= pstart;
+                    ploop <= (parg == 8'hFF) ? ploop : ploop + 8'd1;
+                  end else begin
+                    prun  <= 1'b0;
+                    pdone <= 1'b1;
+                    st    <= S_CHECK;
+                  end
+
+                // The LEDs, as a class's action does it
+                Y_LEDS:
+                  case (parg[6:5])
+                    2'd0:    leds <= leds |  parg[4:0];
+                    2'd1:    leds <= leds & ~parg[4:0];
+                    2'd2:    leds <= parg[4:0];
+                    default: leds <= leds ^  parg[4:0];
+                  endcase
+
+                // END, and anything unknown
+                default: begin
+                  prun  <= 1'b0;
+                  pdone <= 1'b1;
+                  st    <= S_CHECK;
+                end
+              endcase
           endcase
         end
 

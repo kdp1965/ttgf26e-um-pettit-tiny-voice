@@ -11,15 +11,24 @@
 //
 // which is 421 Hz for class 2, the first word, rising to 640 Hz for class
 // 15.  A word accepted while a tone sounds starts its own tone at once.
+//
+// A program (see tv_engine.v) uses the same generator for its tones: a
+// length in frames and a half period in units of 128 clocks (64000 / n Hz).
+// Those sound whether or not the words have tones; a word that is accepted
+// ends one.
 `default_nettype none
 
 module tv_beep (
     input  wire       clk,
     input  wire       rst_n,         // synchronous, active low
-    input  wire       en,            // tones are wanted
+    input  wire       en,            // the generator is in use
+    input  wire       words,         // every accepted word has a tone
     input  wire       frame_tick,    // one clock every 20 ms
     input  wire       heard,         // one clock: a word has been accepted ...
     input  wire [3:0] lastk,         // ... of this class
+    input  wire       ptone,         // one clock: a program's tone ...
+    input  wire [7:0] plen,          // ... this many frames long ...
+    input  wire [7:0] phalf,         // ... with this half period, in units of 128 clocks (0: silence)
     output reg        tone           // a square wave for a buzzer or an amplifier
 );
 
@@ -29,7 +38,7 @@ module tv_beep (
   // ---------------------------------------------------------------------
   // Registers
   // ---------------------------------------------------------------------
-  reg  [3:0]  left;                   // frames left of the tone, 0 = silent
+  reg  [7:0]  left;                   // frames left of the tone, 0 = silent
   reg  [14:0] half;                   // the tone's half period, in clocks
   reg  [14:0] tc;                     // clocks into the half period
 
@@ -38,19 +47,23 @@ module tv_beep (
 
   always @(posedge clk) begin
     if (!rst_n || !en) begin
-      left <= 4'd0;
+      left <= 8'd0;
       tone <= 1'b0;
       tc   <= 15'd0;
     end else begin
 
-      // A word starts a tone; the tone runs out by itself
+      // A word starts a tone (or only ends the one that sounds); so does a
+      // program; the tone runs out by itself
       if (heard) begin
-        left <= T_BEEP;
+        left <= words ? {4'd0, T_BEEP} : 8'd0;
         half <= {steps, 9'd0};
-      end else if (frame_tick && left != 4'd0) left <= left - 4'd1;
+      end else if (ptone) begin
+        left <= (phalf == 8'd0) ? 8'd0 : plen;
+        half <= {phalf, 7'd0};
+      end else if (frame_tick && left != 8'd0) left <= left - 8'd1;
 
       // The square wave
-      if (left == 4'd0) begin
+      if (left == 8'd0) begin
         tone <= 1'b0;
         tc   <= 15'd0;
       end else if (tc >= half - 15'd1) begin

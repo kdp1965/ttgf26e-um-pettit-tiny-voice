@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""fpga_test.py [WEIGHTS.npz] [--port=/dev/cu.usbmodem...] [--gap=1.2] [--seed=5] [--gain=0] [--bank=0] [--thr=N] [--debug] [--cfg=N] [--bright=32] [--balance=R,G,B] [--agc[=RELEASE]] [--perword] [--thresholds=FILE.json] [--fast] [--seven] [--beep] [--leds] [--noflash]
+"""fpga_test.py [WEIGHTS.npz] [--port=/dev/cu.usbmodem...] [--gap=1.2] [--seed=5] [--gain=0] [--bank=0] [--thr=N] [--debug] [--cfg=N] [--bright=32] [--balance=R,G,B] [--agc[=RELEASE]] [--perword] [--thresholds=FILE.json] [--fast] [--seven] [--beep] [--programs] [--leds] [--noflash]
 
 Tiny Voice on the Tiny Tapeout FPGA breakout, with no microphone: the board's
 RP2350 programs the QSPI PMOD's flash with the weights and then plays test-set
@@ -19,7 +19,9 @@ percentages, set their levels), 4 the debug stream on uo_out[3].
 --agc turns the automatic gain on (RELEASE: blocks of 2 ms of quiet before a
 step up: 1000, 500, 2000 or 250); --perword gives the words the thresholds
 of their own in tv/hw.py; --fast asks for a decision every 80 ms; --seven for seven
-pixels, painted by the color words as they are said.  The image shows the
+pixels, painted by the color words as they are said; --programs gives some
+of the words the programs of hw.demo_programs (pixels and tones: use it with
+--seven --cfg=2).  The image shows the
 class number on uo_out[6:2] (that is how this test sees the accepted words)
 unless the pixels or the stream use those pins, or --leds asks for the LEDs.  Needs the bitstream (make -C fpga), mpremote, and the datasets."""
 import os, subprocess, sys
@@ -45,13 +47,15 @@ thresholds = (hw.COLOUR_THRESHOLDS_FAST if fast else hw.COLOUR_THRESHOLDS) if "p
 if "thresholds" in opt:                  # a list from tools/tune_thresholds.py
     import json
     thresholds = json.load(open(opt["thresholds"]))
+programs = hw.demo_programs(bright) if "programs" in opt else None
 build = os.path.join(here, "build")
 os.makedirs(build, exist_ok=True)
 
 # ---- the flash image and the speech ----
 layers = hw.load_layers(weights)
-open(os.path.join(build, "flash.bin"), "wb").write(hw.flash_image(layers, thr, config=cfg, brightness=bright, balance=balance, thresholds=thresholds, agc=agc, fast=fast, seven=seven, beep="beep" in opt,
-                    class_view=not cfg & 6 and "leds" not in opt))      # the class number on the pins, to see which words are accepted
+image = hw.flash_image(layers, thr, config=cfg, brightness=bright, balance=balance, thresholds=thresholds, agc=agc, fast=fast, seven=seven, beep="beep" in opt,
+                       class_view=not cfg & 6 and "leds" not in opt, programs=programs)
+open(os.path.join(build, "flash.bin"), "wb").write(image)      # the class number on the pins, to see which words are accepted
 d = np.load(os.path.join(data.CACHE, "audio_test.npz"))
 rng = np.random.default_rng(seed)
 order = rng.permutation(np.arange(2, 9))
@@ -82,7 +86,7 @@ if agc:
     xc = np.concatenate([xc[:s0], xa])
     print("automatic gain: it went through", sorted(set(int(v) for v in gains[0])), "(powers of two)")
 feats = frontend.features(xc[None, :])[0]
-ref = hw.Stream(layers, thr, thresholds=thresholds, fast=fast, colours=hw.word_colours(None, bright, balance))
+ref = hw.Stream(layers, thr, thresholds=thresholds, fast=fast, colours=hw.word_colours(None, bright, balance), image=image)
 expect = []
 uart = [0xF2, 0, 0, 0, 0, 0, 0]      # the debug stream: the RAM test's result (nothing wrong), then a
                                      # packet per frame, and one per decision
@@ -91,6 +95,7 @@ dexp, pexp = [], []      # what the display shows and what the pixels are sent, 
 on_from = None           # the first frame with the configuration read from the flash
 for f, fr in enumerate(feats):
     disp.tick()
+    ref.tick()
     if on_from is not None:
         if (f - on_from) % 4 == 3:
             line = "".join("%04x" % p for p in disp.window())
