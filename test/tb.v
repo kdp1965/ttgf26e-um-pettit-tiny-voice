@@ -195,8 +195,14 @@ module tb;
   // must be to address 70h; the three commands must be the HT16K33's
   // oscillator on, display on and brightness; the four characters go to
   // disp.txt whenever they are not what they were ----
-  wire scl = uio_oe[6] ? uio_out[6] : 1'b1;      // open drain, pulled up
-  wire sda = uio_oe[7] ? uio_out[7] : 1'b1;
+  // (the lines are taken at the falling clock edge: when the configuration
+  // arrives, the pins' level and enable change in the same clock, and with
+  // unit gate delays one can be seen before the other for no time at all)
+  reg scl = 1'b1, sda = 1'b1;                    // open drain, pulled up
+  always @(negedge clk) begin
+    scl <= uio_oe[6] ? uio_out[6] : 1'b1;
+    sda <= uio_oe[7] ? uio_out[7] : 1'b1;
+  end
   integer fdp, ibits = 0, ibytes = 0, ix;
   reg i_on = 1'b0;
   reg [7:0] ibyte, ibuf [0:15];
