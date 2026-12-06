@@ -18,6 +18,7 @@ The features of Tiny Voice are:
    2. Has a self-test after reset.
    3. Supports a manual test mode.
  - Four selectable weight banks.
+ - Up to 14 words per bank.
  - One detection threshold for all words, or one per word.
  - Multiple detection display options:
    1. Simple 5 LED output pins.

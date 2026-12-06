@@ -25,6 +25,7 @@ The features of Tiny Voice are:
    2. Has a self-test after reset.
    3. Supports a manual test mode.
  - Four selectable weight banks.
+ - Up to 14 words per bank.
  - One detection threshold for all words, or one per word.
  - Multiple detection display options:
    1. Simple 5 LED output pins.
@@ -130,7 +131,7 @@ other: every band level, layer output, score, LED state and accepted class has t
 | `uo_out[7]` | changes level every time a word is accepted; the game's tone; the debug stream |
 | `uio` | QSPI flash on the Tiny Tapeout QSPI PMOD pinout |
 
-The clock is 16.384 MHz. The microphone is an I2S slave such as the MSM261S4030H0.
+The clock is 16.384 MHz. The microphone is an I2S device such as the MSM261S4030H0.
 
 Nothing in the chip knows which words it listens for. The flash holds a 32-byte header and
 then the weights (`python -m tv.hw runs/<name>/weights.npz` writes `test/flash.bin`):
