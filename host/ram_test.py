@@ -8,9 +8,10 @@ ordinary image in bank 0 stays; starts the chip with that bank selected; waits
 for the mode; then writes random bytes to all 1024 addresses through the pins
 and reads them back, twice (the second time the opposite bytes).
 
-In the mode: ui_in is a byte; uio[1] high writes it at the address, uio[2]
-high makes it the address's low 8 bits, uio[4] high makes its low 2 bits the
-address's high 2 bits (one of the three at a time; otherwise the RAM is read);
+In the mode: ui_in is a byte and three uio pins are strobes (active high, one
+at a time; with none high the RAM is read): uio[2] latches the byte as the
+address's low 8 bits, uio[4] latches its low 2 bits as the address's high 2
+bits, uio[1] writes the byte at the latched address;
 uo_out is what the RAM returned.  Needs the bitstream on the board and mpremote."""
 import os, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))

@@ -7,13 +7,17 @@
 // = 5Ah); from then until the next reset nothing else in the chip runs and
 // the pins mean this:
 //
-//   ui_in[7:0]     a byte
-//   uio_in[1]      high: write the byte at the address
-//   uio_in[2]      high: the byte is the address's low 8 bits
-//   uio_in[4]      high: the byte's low 2 bits are the address's high 2 bits
+//   ui_in[7:0]     a byte: an address half or data, as the strobes say
+//   uio_in[2]      strobe, active high: latches ui_in[7:0] as the low 8 bits
+//                  of the address
+//   uio_in[4]      strobe, active high: latches ui_in[1:0] as the high 2 bits
+//                  of the address
+//   uio_in[1]      strobe, active high: writes ui_in[7:0] to the RAM at the
+//                  latched address
 //   uo_out[7:0]    the RAM's output: what the last read returned
 //
-// One of the three at a time.  With none of them high, or more than one
+// The strobes are levels, not edges: what an address half keeps is the byte
+// that was there when its strobe went low.  One of the three at a time.  With none of them high, or more than one
 // (as when nothing drives them and they float high), the RAM is read at
 // the address, every clock.  So the pins can be changed one at a time, by
 // hand: no order of changing them passes through another operation.

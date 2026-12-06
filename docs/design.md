@@ -410,15 +410,26 @@ and the pins are:
 
 | Pin | Meaning |
 |---|---|
-| `ui_in[7:0]` | a byte |
-| `uio[1]` high | write the byte at the address |
-| `uio[2]` high | the byte is the address's low 8 bits |
-| `uio[4]` high | the byte's low 2 bits are the address's high 2 bits |
+| `ui_in[7:0]` | a byte: an address half or data, as the strobes say |
+| `uio[2]` | strobe, active high: latches `ui_in[7:0]` as the low 8 bits of the address |
+| `uio[4]` | strobe, active high: latches `ui_in[1:0]` as the high 2 bits of the address |
+| `uio[1]` | strobe, active high: writes `ui_in[7:0]` to the RAM at the latched address |
 | `uo_out[7:0]` | what the RAM returned for the last read |
 
-One strobe at a time; with none high, or more than one, the RAM is read at the address
-every clock. So the pins can be changed one at a time, by hand or by a slow script, in any
-order. `uio[0]`, `uio[6]` and `uio[7]` stay high, so a flash and RAM chips on the PMOD stay
+The chip keeps a 10-bit address register, and the three `uio` pins are strobes that say
+what to do with the byte on `ui_in`. To write: put the address's low byte on `ui_in` and
+pulse `uio[2]`, put its high 2 bits on `ui_in` and pulse `uio[4]`, put the data on `ui_in`
+and pulse `uio[1]`. To read: set the address the same way and look at `uo_out`.
+
+The strobes are levels, not edges: while one is high its operation is repeated every clock,
+so the byte must be steady for as long as the strobe is high (what is kept is what was there
+when it went low). The pins go through two registers, so they need not be timed against the
+clock; a read's data is on `uo_out` four clocks after the address was latched or the strobe
+went low.
+
+One strobe at a time; with none high, or more than one, the RAM is read at the latched
+address every clock. So the pins can be changed one at a time, by hand or by a slow script,
+in any order. `uio[0]`, `uio[6]` and `uio[7]` stay high, so a flash and RAM chips on the PMOD stay
 deselected. Do not drive `uio[1]`, `uio[2]` or `uio[4]` before the mode is entered: until
 then they are the flash's data pins.
 
