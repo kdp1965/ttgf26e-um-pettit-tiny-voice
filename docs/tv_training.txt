@@ -1,10 +1,10 @@
 
 
  +-------------------+        +-------------------+        +---------------------+        +------------------------------------+
- | Speech Commands,  |        | 3 second windows: |        |                     |        |  Training: float with batch norm,  |
- |   Spoken Words    |        |   1 to 3 words,   |        |  Integer front end  |        |     fold, then integer weights     |
- |      Corpus       +------->|   noise, level    +------->|     frontend.py     +------->|          train_stream.py           |
  |                   |        |                   |        |                     |        |                                    |
+ | Speech Commands,  |        | 3 second windows: |        |                     |        |  Training: float with batch norm,  |
+ |   Spoken Words    +------->|   1 to 3 words,   +------->| ^Integer front end^ +------->|     fold, then integer weights     |
+ |      Corpus       |        |   noise, level    |        |    ^frontend.py^    |        |          train_stream.py           |
  |              {py} |        |              {pw} |        |                {pb} |        |                               {pb} |
  +-------------------+        +-------------------+        +---------------------+        +------------------+-----------------+
                                                                                                              |
@@ -12,9 +12,9 @@
                                                                                                              |
                                                                                                              v
  +---------------------------------+        +------------------------------------+        +------------------------------------+
- |    RTL in simulation: every     |        |     hw.py: flash image and the     |        |   weights.npz and the threshold    |
- |      value equal, check.py      |<-------+    reference model of the chip     |<-------+                                    |
- |                            {pg} |        |                               {pb} |        |                               {pt} |
+ |                            {pg} |        |                               {pb} |        |                                    |
+ |   ^RTL in simulation: every^    |<-------+    ^hw.py: flash image and the^    |<-------+   weights.npz and the threshold    |
+ |     ^value equal, check.py^     |        |   ^reference model of the chip^    |        |                               {pt} |
  +---------------------------------+        +------------------------------------+        +------------------------------------+
 
 

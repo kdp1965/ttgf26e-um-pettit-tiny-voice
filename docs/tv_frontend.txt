@@ -1,10 +1,9 @@
 
-
  +------------+        +-----------------+        +--------------------+        +------------------+        +------------------+
- |            |        |                 |        |    Band filter     |        |                  |        |    Log level     |
- |    I2S     |   x    |   Difference    |   d    |   two poles, Q14   |   y    |    Level sum     |  acc   | 1/8 octave steps |
- |  receiver  +------->|  x[n] - x[n-2]  +------->|    coefficients    +------->|  of magnitudes   +------->|     0 to 255     |
  |            |        |                 |        |                    |        |                  |        |                  |
+ |    I2S     |   x    |                 |        |    Band filter     |        |                  |  acc   |    Log level     |
+ |  receiver  +------->|  ^Difference^   +------->|   two poles, Q14   +------->|   ^Level sum^    +------->| 1/8 octave steps |
+ |            |        | ^x[n] - x[n-2]^ |        |    coefficients    |        | ^of magnitudes^  |        |     0 to 255     |
  |       {pw} |        |            {pb} |        |               {pb} |        |             {pb} |        |             {pb} |
  +------------+        +-----------------+        +--------------------+        +------------------+        +---------+--------+
                                                              ^                            ^                           |
@@ -13,9 +12,9 @@
  Per 16 kHz sample: the 16 bands in turn,                    |                            |                           |
  one multiplier, 4 bits of the                               v                            v                           v
  coefficient per clock.                           +------------------------------------------------+        +------------------+
-                                                  |          Shared RAM: 9 bytes per band          |        |   Shared RAM:    |
- Per 320 samples: one level per band.             |  two filter values and the sum, 3 bytes each   |        |  16 level bytes  |
                                                   |                                                |        |                  |
+ Per 320 samples: one level per band.             |          Shared RAM: 9 bytes per band          |        |   Shared RAM:    |
+                                                  |  two filter values and the sum, 3 bytes each   |        |  16 level bytes  |
                                                   |                                           {pr} |        |             {pr} |
                                                   +------------------------------------------------+        +------------------+
 

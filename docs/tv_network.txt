@@ -1,21 +1,21 @@
 
 
  +---------------+    +---------------+    +---------------+    +---------------+    +---------------+    +---------------+
- |               |    |    Layer 2    |    |               |    |    Layer 4    |    |    Layer 5    |    |               |
- |    Layer 1    |    |   64 -> 64    |    |    Layer 3    |    |   64 -> 64    |    |   64 -> 64    |    |    Linear     |
- |   16 -> 64    +--->|   stride 2    +--->|   64 -> 64    +--->|   stride 2    +--->|   stride 2    +--->| 64 -> classes |
  |               |    |               |    |               |    |               |    |               |    |               |
- |          {pb} |    |          {pb} |    |          {pb} |    |          {pb} |    |          {pb} |    |          {pb} |
- +---------------+    +---------------+    +---------------+    +---------------+    +---------------+    +-------------+-+
-     50 per s             25 per s             25 per s            12.5 per s           6.25 per s           6.25 per s |
-                                                                                                                        |
-                                                                                                                        |
-                                                                                                                        v
- Every layer keeps its last three input columns in the RAM                                        +--------------------------+
- and reads its weights, one byte per four clocks, from the flash.                                 |      Running scores      |
-                                                                                                  |      one per class       |
-                                                                                                  |                     {pg} |
-                                                                                                  +--------------------------+
+ |    Layer 1    |    |    Layer 2    |    |    Layer 3    |    |    Layer 4    |    |    Layer 5    |    |    Linear     |
+ |   16 -> 64    +--->|   64 -> 64    +--->|   64 -> 64    +--->|   64 -> 64    +--->|   64 -> 64    +--->| 64 -> classes |
+ |               |    |   stride 2    |    |               |    |   stride 2    |    |   stride 2    |    |               |
+ |          {pb} |    |          {pb} |    |          {pb} |    |          {pb} |    |          {pb} |    |          {pt} |
+ +---------------+    +---------------+    +---------------+    +---------------+    +---------------+    +----------+----+
+     50/s                 25/s                 25/s                12.5/s               6.25/s               6.25/s  |   
+                                                                                                                     |   
+                                                                                                                     |   
+                                                                                                                     v   
+ Every layer keeps its last three input columns in the SRAM                                    +--------------------------+
+ and reads its weights, one byte per four clocks, from the flash.                              |                     {pg} |
+                                                                                               |     ^Running scores^     |
+                                                                                               |     ^one per class^      |
+                                                                                               +--------------------------+
 
 
 {:pb blend cC0C0FF cE0E0FF text cBLK line cBLK border cBLK border-width 0}
