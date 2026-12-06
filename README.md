@@ -2,10 +2,41 @@
 
 # Tiny Voice
 
-A keyword spotter for Tiny Tapeout (gf180mcu, a 3x4 block): an I2S microphone in, the word
-it heard out. With the weights here it listens for **red, green, blue, yellow, white, on,
-off**; the word set, the threshold and what each word does to the LEDs all live in an
+A neural network based keyword spotter for Tiny Tapeout (gf180mcu, a 3x4 block). It listens
+to an I2S microphone and indicates which of a small set of words it heard, by lighting LEDs,
+putting the word's class number on its outputs, playing notes and/or displaying the word on
+a 14-segment I2C display. With the weights here it listens for **red, green, blue, yellow,
+white, on, off**; the word set, the threshold and what each word does all live in an
 external flash with the weights.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/tv_overview_dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/tv_overview.png">
+  <img alt="Overview block diagram" src="docs/tv_overview.png" width="820">
+</picture>
+
+The features of Tiny Voice are:
+ - An I2S front end for receiving sampled audio directly from a microphone.
+ - Manual or Automatic Gain Control for input audio.
+ - A neural network of five convolution layers of 64 channels and a linear layer, using 8-bit signed weights.
+ - 53 KB of weights stored in QSPI flash.
+ - On-die 1 KB SRAM with the following:
+   1. Holds the layers' results and the filters' state.
+   2. Has a self-test after reset.
+   3. Supports a manual test mode.
+ - Four selectable weight banks.
+ - One detection threshold for all words, or one per word.
+ - Multiple detection display options:
+   1. Simple 5 LED output pins.
+   2. 4-bit class number bus.
+   3. NeoPixel chain (5 or 7 pixels).
+   4. Four digit 14-Segment Alphanumeric I2C display.
+   5. Audio tone generator.
+   6. Debug UART stream.
+ - Includes a memory game played by voice.
+ - Detected words can run a program from flash.
+
+The classifier itself, from the microphone to the accepted word:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/tv_system_dark.png">
